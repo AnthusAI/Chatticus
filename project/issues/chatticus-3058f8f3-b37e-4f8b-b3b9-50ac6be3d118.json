@@ -1,7 +1,7 @@
 {
   "id": "chatticus-3058f8f3-b37e-4f8b-b3b9-50ac6be3d118",
   "title": "Pass resolved relationship facts into Dogwood as context.operator",
-  "description": "Resolve acting user, organization, role, teams, bot, channel, turn and a bounded granted-resource list after the admission check and give it to the operator layer as the shape in the design doc (ids and enumerated values only, no names or emails). Same shape for the Tactus runtime once the Tactus ask is accepted; ask the Tactus project in parallel with the proposal file.",
+  "description": "Resolve acting user, organization, role, teams, bot, channel, turn and the access decisions after the access check and give them to the operator layer as the shape in the design doc (ids and enumerated values only, no names or emails). Same shape for the Tactus runtime once the Tactus issue (AnthusAI/Tactus issue 135) is accepted.",
   "type": "story",
   "status": "open",
   "priority": 1,
@@ -36,7 +36,7 @@
     }
   ],
   "created_at": "2026-12-08T16:46:20.103913Z",
-  "updated_at": "2026-12-08T16:46:45.163659Z",
+  "updated_at": "2026-12-08T17:19:33.206861Z",
   "closed_at": null,
   "right_now_summary": null,
   "right_now_updated_at": null,

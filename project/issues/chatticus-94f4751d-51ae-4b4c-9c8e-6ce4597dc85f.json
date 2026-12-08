@@ -1,7 +1,7 @@
 {
   "id": "chatticus-94f4751d-51ae-4b4c-9c8e-6ce4597dc85f",
-  "title": "OpenFGA model, tuple writer and turn-admission checks",
-  "description": "Draft model in the design doc, reviewed against a real development organization. One RelationshipWriter writes membership, channel participants and bot ownership to DynamoDB and enqueues tuple changes; a worker applies them idempotently and a reconciler repairs drift. Checks at turn admission and in the board, channel log, mailbox, listing, task and member-file paths. In-memory port for Gherkin plus a contract suite against a real OpenFGA container. Replaces the scattered participant and ownership assertions in the HTTP helpers.",
+  "title": "Access policy in Dogwood: entities from DynamoDB, turn-admission and data-tool checks",
+  "description": "Replaces the dropped OpenFGA plan (Ryan, 2026-12-08: no relational database). The harness builds Cedar entities with parents (user, team, organization, channel, bot, board, computer) from the existing DynamoDB records per decision and asks the Dogwood authorizer through an AccessAuthorizer interface. Draft rules in /mnt/project-files/policy/openfga-dogwood-design.md, including a forbid that no permit can override for the organization boundary. Checks at turn admission and in the board, channel log, mailbox, listing, task and member-file paths; replaces the scattered participant and ownership assertions in the HTTP helpers. Failure is deny. Gherkin runs the real code on the in-memory stores.",
   "type": "story",
   "status": "open",
   "priority": 1,
@@ -44,7 +44,7 @@
     }
   ],
   "created_at": "2026-12-08T16:46:19.227452Z",
-  "updated_at": "2026-12-08T17:19:22.250897Z",
+  "updated_at": "2026-12-08T17:19:32.840688Z",
   "closed_at": null,
   "right_now_summary": null,
   "right_now_updated_at": null,

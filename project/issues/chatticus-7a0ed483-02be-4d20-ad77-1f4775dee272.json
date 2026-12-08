@@ -1,7 +1,7 @@
 {
   "id": "chatticus-7a0ed483-02be-4d20-ad77-1f4775dee272",
   "title": "Optional: check_access tool, per-organization tightening, role ceilings as rules",
-  "description": "check_access answers only for the acting user, counts as an action Dogwood can limit, and answers the same for missing and forbidden objects. Owners can add a second operator file that can only tighten. Re-express role ceilings and approval classes as operator rules once Dogwood covers every case the current gate does, then delete the old path (no dual readers).",
+  "description": "check_access answers only for the acting user through the same access policy, counts as an action Dogwood can limit, and answers the same for missing and forbidden objects. Owners can add a second operator file that can only tighten. Re-express role ceilings and approval classes as operator rules once Dogwood covers every case the current gate does, then delete the old path (no dual readers).",
   "type": "story",
   "status": "open",
   "priority": 1,
@@ -32,7 +32,7 @@
     }
   ],
   "created_at": "2026-12-08T16:46:20.856507Z",
-  "updated_at": "2026-12-08T16:46:45.625303Z",
+  "updated_at": "2026-12-08T17:19:33.561789Z",
   "closed_at": null,
   "right_now_summary": null,
   "right_now_updated_at": null,
