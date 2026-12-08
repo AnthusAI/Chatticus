@@ -11,7 +11,7 @@ import {
 	type TurnEvent,
 } from "../../domain/turns.ts";
 import { pythonRepr } from "../../domain/bots.ts";
-import { assertHumanParticipantOfChannel } from "../acting-user.ts";
+import { assertAccessPolicyAllows } from "../acting-user.ts";
 import { ChannelNotFoundError, TurnAccessDeniedError, TurnNotFoundError } from "../errors.ts";
 import { isRefusal, pathParameter, resolveUserPrincipal, type UserPrincipalDependencies } from "../user-principal.ts";
 
@@ -157,7 +157,7 @@ export async function readableTurn(c: Context, deps: TurnRouteDependencies): Pro
 	try {
 		const turn = await getTurn(deps.turns, tenantId, turnId);
 		const channel = await getChannel(tenantId, turn.channelId, deps);
-		assertHumanParticipantOfChannel(principal, channel);
+		assertAccessPolicyAllows(principal, channel, "read_channel");
 		return turn;
 	} catch (error) {
 		if (error instanceof TurnNotFoundError) {

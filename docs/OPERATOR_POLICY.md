@@ -10,3 +10,11 @@ Chatticus is the operator of every agent run. Beside the authority layer in `con
 - The measurements behind the choice are in `spikes/dogwood-pi-gate/README.md`.
 
 Counting rules include the call being decided, so a cap of `> 10` allows ten calls in the window and denies the eleventh.
+
+## Access policy
+
+Who may touch a channel is decided by a second Dogwood policy, `conversation/src/policy/dogwood/access-policy.ts`, over entities built from the stored channel and the signed-in caller on each decision, so there is no second copy of membership to keep right. Reading a channel or its turns, and adding a person to a channel, go through it. The last rule forbids anything across organizations and no permit can override it. If the policy cannot decide, the caller gets a retryable 503, never an allowance. Posting a message and the data tools still use their own participant checks and move over in later steps.
+
+## Host-side decisions
+
+A container owner holds neither the policy nor the history. It asks `POST /orgs/{tenant_id}/model-gateway/v1/policy/decide` with the same turn-bound token it uses for the model gateway, and a call the host cannot be asked about is denied. The model gateway itself refuses any model the price book does not list.
