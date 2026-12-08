@@ -13,7 +13,7 @@
   ],
   "dependencies": [
     {
-      "target": "chatticus-763a05f3-4826-4611-aea1-7575bedcf848",
+      "target": "chatticus-0f1585d2-aa7a-4442-b656-e616ff7344e4",
       "type": "blocked-by"
     }
   ],
@@ -29,10 +29,22 @@
         "model": "claude-sonnet-5-5",
         "name": "Chatticus"
       }
+    },
+    {
+      "id": "7d0cc176-e473-4323-9dc9-4df44b14b793",
+      "author": "unknown",
+      "text": "Feature: Access policy\n  Scenario: A removed member cannot finish a turn\n    Given a member's turn is running\n    When the owner removes them\n    Then the next data-tool call is denied\n  Scenario: A member cannot read a channel they are not in\n  Scenario: A bot acting for one user cannot write another user's board\n  Scenario: A request that crosses organizations is denied even if a rule permits it\n  Scenario: The records cannot be read\n    Then every data tool is denied with a retryable message",
+      "created_at": "2026-12-08T17:19:22.240777Z",
+      "comment_type": "default",
+      "agent": {
+        "platform": "claude-code",
+        "model": "claude-sonnet-5-5",
+        "name": "Chatticus"
+      }
     }
   ],
   "created_at": "2026-12-08T16:46:19.227452Z",
-  "updated_at": "2026-12-08T16:46:44.169191Z",
+  "updated_at": "2026-12-08T17:19:22.250897Z",
   "closed_at": null,
   "right_now_summary": null,
   "right_now_updated_at": null,

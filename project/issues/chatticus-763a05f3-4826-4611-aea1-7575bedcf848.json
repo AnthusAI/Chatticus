@@ -3,7 +3,7 @@
   "title": "Spike: where OpenFGA runs without a relational instance",
   "description": "OpenFGA supports Postgres, MySQL and SQLite only; AGENTS.md forbids a relational instance. Measure OpenFGA on Fargate with Aurora Serverless v2 pausing at zero (resume time, check latency, idle and active cost) against Amazon Verified Permissions with Cedar. Output a decision and a RelationshipAuthorizer port definition. Recorded in docs/FEASIBILITY_TESTS.md style. Ryan decides if the answer needs an exception to the rule.",
   "type": "story",
-  "status": "open",
+  "status": "closed",
   "priority": 1,
   "assignee": null,
   "creator": null,
@@ -24,11 +24,18 @@
         "model": "claude-sonnet-5-5",
         "name": "Chatticus"
       }
+    },
+    {
+      "id": "1c7a582a-3ddf-431a-ad14-1cb17fc25269",
+      "author": "unknown",
+      "text": "Dropped on 2026-12-08: Ryan ruled out any relational database, so OpenFGA (Postgres or MySQL) is out. Decision: user-based rules are Dogwood policy over entities loaded from DynamoDB; see /mnt/project-files/policy/openfga-dogwood-design.md. Amazon Verified Permissions and plain Cedar were compared there and not chosen.",
+      "created_at": "2026-12-08T17:19:13.166189Z",
+      "comment_type": "default"
     }
   ],
   "created_at": "2026-12-08T16:46:18.323675Z",
-  "updated_at": "2026-12-08T16:46:18.784005Z",
-  "closed_at": null,
+  "updated_at": "2026-12-08T17:19:13.239424Z",
+  "closed_at": "2026-12-08T17:19:13.239079Z",
   "right_now_summary": null,
   "right_now_updated_at": null,
   "custom": {},
