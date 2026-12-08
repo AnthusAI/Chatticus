@@ -28,6 +28,26 @@ export const DOGWOOD_TOOL_INPUT_FIELDS: Readonly<Record<string, readonly { reado
 /** The longest value of one argument that policy history keeps. */
 export const MAXIMUM_LOGGED_ARGUMENT_CHARACTERS = 1000;
 
+/** What the host knows about who a run acts for, given to rules as `context.operator`. Ids and enumerated values only. */
+export type OperatorFacts = {
+	readonly actingUser: string;
+	readonly organization: string;
+	readonly role: string;
+	readonly bot: string;
+	readonly channel: string;
+	readonly turn: string;
+};
+
+/** The facts as the context record the rules read. */
+export const operatorContextOf = (facts: OperatorFacts): Record<string, string> => ({
+	acting_user: facts.actingUser,
+	organization: facts.organization,
+	role: facts.role,
+	bot: facts.bot,
+	channel: facts.channel,
+	turn: facts.turn,
+});
+
 /** The Cedar namespace of the schema. */
 export const POLICY_NAMESPACE = "Tactus";
 
@@ -38,7 +58,7 @@ export const actionIdentifierOfTool = (toolName: string): string => `${POLICY_NA
 export function buildToolActionSchema(): string {
 	const actions = Object.entries(DOGWOOD_TOOL_INPUT_FIELDS).map(([toolName, fields]) => {
 		const inputFields = fields.map((field) => `${field.name}${field.required ? "" : "?"}: String`).join(", ");
-		return `  action "tool.${toolName}" appliesTo { principal: [Agent], resource: [Procedure], context: { input: { ${inputFields} } } };`;
+		return `  action "tool.${toolName}" appliesTo { principal: [Agent], resource: [Procedure], context: { input: { ${inputFields} }, operator: { acting_user: String, organization: String, role: String, bot: String, channel: String, turn: String } } };`;
 	});
 	return `namespace ${POLICY_NAMESPACE} {\n  entity Agent;\n  entity Procedure;\n${actions.join("\n")}\n}`;
 }

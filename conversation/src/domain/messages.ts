@@ -1,3 +1,4 @@
+import { decideActorChannelAccess } from "../policy/dogwood/access-policy.ts";
 import { createHash, randomUUID } from "node:crypto";
 import type { ChannelListingDependencies } from "../pi/channel-listing.ts";
 import { allocateSeq, put as putMailboxItem, type MailboxItem, type MailboxStore } from "../pi/mailbox.ts";
@@ -81,11 +82,9 @@ const DEFAULT_CLOSING_POLL_MILLISECONDS = 50;
  * @throws ActorNotInChannelError If the actor is not a participant.
  */
 export function requireParticipant(channel: Channel, kind: ActorKind, actorId: string): void {
-	for (const participant of channel.participants) {
-		if (participant.kind === kind && participant.actorId === actorId) {
-			return;
-		}
-	}
+	const verdict = decideActorChannelAccess({ kind, id: actorId, organization: channel.tenantId, role: "none" }, channel, "post_channel");
+	if (verdict.allowed) return;
+	if (verdict.unavailable) throw new Error("authorization is unavailable; try again");
 	throw new ActorNotInChannelError(
 		`${kind} ${pythonRepr(actorId)} is not a participant of channel ${pythonRepr(channel.channelId)}.`,
 	);

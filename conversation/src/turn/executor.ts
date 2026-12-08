@@ -24,6 +24,7 @@ import { CommitOutcomeUnknown, findStorageFailure, OwnershipLost } from "../pi/e
 import { chatticusExtensions } from "../pi/extension.ts";
 import { type ComputerToolCall, type ComputerToolHandoff, computerToolsExtension } from "../pi/computer-tools.ts";
 import { type OperatorPolicyLayer, type ToolGateDependencies, toolGateExtension } from "../pi/gate.ts";
+import { operatorFactsResolver } from "../policy/dogwood/operator-facts.ts";
 import { OperatorPolicyDecider } from "../policy/dogwood/operator-policy-decider.ts";
 import { DynamoPolicyHistoryStore } from "../policy/dogwood/policy-history-store.ts";
 import { botBoardToolExtensions } from "../pi/bot-board-tool.ts";
@@ -367,6 +368,13 @@ class TurnAttempt {
 			turnId: this.job.turnId,
 			now: () => this.deps.turns.clock.now(),
 			newEventIdentifier: () => this.deps.turns.ids.next(),
+			resolveFacts: operatorFactsResolver(this.deps.messaging, {
+				tenantId: this.job.tenantId,
+				turnId: this.job.turnId,
+				botId: this.job.botId,
+				channelId: this.turn.channelId,
+				promptAuthorId: this.turn.promptAuthorId,
+			}),
 		});
 		return this.operatorPolicy;
 	}

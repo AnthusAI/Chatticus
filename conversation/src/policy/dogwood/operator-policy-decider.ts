@@ -5,7 +5,7 @@ import {
 	type PolicyHistoryScope,
 	type PolicyHistoryStore,
 } from "./policy-history-store.ts";
-import { actionIdentifierOfTool, buildToolActionSchema, loggedInputOfCall, POLICY_NAMESPACE } from "./tool-action-schema.ts";
+import { actionIdentifierOfTool, buildToolActionSchema, loggedInputOfCall, type OperatorFacts, operatorContextOf, POLICY_NAMESPACE } from "./tool-action-schema.ts";
 
 /** The answer of the operator policy for one tool call. */
 export type OperatorPolicyVerdict =
@@ -19,6 +19,8 @@ export type OperatorPolicyDeciderDependencies = {
 	readonly turnId: string;
 	readonly now: () => Date;
 	readonly newEventIdentifier: () => string;
+	/** Who the run acts for, read again for every call because membership can change while a turn runs. */
+	readonly resolveFacts: () => Promise<OperatorFacts>;
 	readonly policySource?: string;
 };
 
@@ -30,6 +32,8 @@ export const POLICY_UNKNOWN_TOOL_REASON = "Blocked by organization policy: this 
 
 const blockedByRuleReason = (ruleIdentifiers: readonly string[]): string =>
 	`Blocked by organization policy rule ${ruleIdentifiers.map((identifier) => `"${identifier}"`).join(", ")}.`;
+
+const REPLAY_FACTS: OperatorFacts = { actingUser: "", organization: "", role: "", bot: "", channel: "", turn: "" };
 
 type LiveAuthorizer = InstanceType<ReturnType<typeof loadDogwoodModule>["DogwoodAuthorizer"]>;
 
@@ -64,10 +68,11 @@ export class OperatorPolicyDecider {
 		if (input === null) return { allowed: false, reason: POLICY_UNKNOWN_TOOL_REASON, ruleIdentifiers: [] };
 		try {
 			const authorizer = await this.liveAuthorizer();
+			const facts = await this.dependencies.resolveFacts();
 			const occurredAt = this.dependencies.now();
 			const timestampSeconds = Math.max(Math.floor(occurredAt.getTime() / 1000), this.lastTimestampSeconds);
 			this.lastTimestampSeconds = timestampSeconds;
-			const decision = authorizer.isAuthorized(this.eventOf(toolName, input, timestampSeconds));
+			const decision = authorizer.isAuthorized(this.eventOf(toolName, input, timestampSeconds, facts));
 			await this.dependencies.store.append(this.dependencies.scope, {
 				eventId: this.dependencies.newEventIdentifier(),
 				actionName: toolName,
@@ -109,7 +114,7 @@ export class OperatorPolicyDecider {
 			for (const recorded of await this.dependencies.store.readSince(this.dependencies.scope, windowStart)) {
 				const timestampSeconds = Math.max(Math.floor(recorded.occurredAtMilliseconds / 1000), this.lastTimestampSeconds);
 				this.lastTimestampSeconds = timestampSeconds;
-				authorizer.isAuthorized(this.eventOf(recorded.actionName, recorded.input, timestampSeconds));
+				authorizer.isAuthorized(this.eventOf(recorded.actionName, recorded.input, timestampSeconds, null));
 			}
 		} catch (error) {
 			authorizer.free();
@@ -118,7 +123,7 @@ export class OperatorPolicyDecider {
 		return authorizer;
 	}
 
-	private eventOf(toolName: string, input: Readonly<Record<string, string>>, timestampSeconds: number) {
+	private eventOf(toolName: string, input: Readonly<Record<string, string>>, timestampSeconds: number, facts: OperatorFacts | null) {
 		const principal = { type: `${POLICY_NAMESPACE}::Agent`, id: this.dependencies.scope.botId };
 		const resource = { type: `${POLICY_NAMESPACE}::Procedure`, id: this.dependencies.turnId };
 		return {
@@ -128,7 +133,7 @@ export class OperatorPolicyDecider {
 			principal,
 			resource,
 			logged: { input: { ...input } },
-			context: { input: { ...input } },
+			context: { input: { ...input }, operator: operatorContextOf(facts ?? REPLAY_FACTS) },
 			entities: [principal, resource],
 		};
 	}

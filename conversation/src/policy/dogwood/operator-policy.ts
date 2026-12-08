@@ -7,6 +7,10 @@ export const PLATFORM_OPERATOR_POLICY_SOURCE = `
 @id("allow_unless_forbidden")
 permit(principal, action, resource);
 
+@id("members_cannot_purchase")
+forbid(principal, action == Tactus::Action::"tool.purchase", resource)
+when { context.operator.role != "owner" };
+
 @id("cap_sends_per_hour")
 forbid(principal, action == Tactus::Action::"tool.send", resource)
 when temporal {
