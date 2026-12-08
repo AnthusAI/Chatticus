@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { OperatorPolicyDecider } from "../src/policy/dogwood/operator-policy-decider.ts";
+import { HOST_POLICY_UNREACHABLE_REASON } from "../src/policy/dogwood/remote-operator-policy.ts";
+import { OperatorPolicyDecider, POLICY_UNAVAILABLE_REASON, POLICY_UNKNOWN_TOOL_REASON } from "../src/policy/dogwood/operator-policy-decider.ts";
 import { PLATFORM_OPERATOR_POLICY_SOURCE, ruleIdentifiersOf } from "../src/policy/dogwood/operator-policy.ts";
 import { InMemoryPolicyHistoryStore } from "../src/policy/dogwood/policy-history-store.ts";
 import { DOGWOOD_TOOL_INPUT_FIELDS, buildToolActionSchema } from "../src/policy/dogwood/tool-action-schema.ts";
@@ -37,6 +38,14 @@ describe("the platform operator policy", () => {
 	});
 });
 
+describe("the reasons the chat recognises", () => {
+	it("start with the text the chat looks for", () => {
+		expect(POLICY_UNAVAILABLE_REASON.startsWith("Blocked by organization policy:")).toBe(true);
+		expect(POLICY_UNKNOWN_TOOL_REASON.startsWith("Blocked by organization policy:")).toBe(true);
+		expect(HOST_POLICY_UNREACHABLE_REASON.startsWith("Blocked by organization policy:")).toBe(true);
+	});
+});
+
 describe("the operator policy decider", () => {
 	it("allows calls under the caps and denies the eleventh send in an hour with the rule id", async () => {
 		const decider = deciderOver(new InMemoryPolicyHistoryStore(), 1_800_000_000_000);
@@ -44,7 +53,11 @@ describe("the operator policy decider", () => {
 		for (let attempt = 0; attempt < 12; attempt += 1) verdicts.push(await decider.decide("send", { recipient: "a@example.com", body: "hi" }));
 		expect(verdicts.filter((verdict) => verdict.allowed).length).toBe(10);
 		const denial = verdicts[10];
-		expect(denial).toMatchObject({ allowed: false, ruleIdentifiers: ["cap_sends_per_hour"] });
+		expect(denial).toMatchObject({
+			allowed: false,
+			ruleIdentifiers: ["cap_sends_per_hour"],
+			reason: 'Blocked by organization policy rule "cap_sends_per_hour".',
+		});
 		await decider.dispose();
 	});
 

@@ -4,6 +4,19 @@ export type ToolCardStatus = "running" | "ok" | "failed" | "unrecorded";
 
 export type ToolCardKind = "command" | "write" | "edit" | "generic" | "more";
 
+export type PolicyBlock = { ruleIdentifiers: string[] };
+
+const POLICY_BLOCK_PATTERN = /Blocked by organization policy(?: rule ((?:"[^"]+"(?:, )?)+)\.|:)/;
+
+/** Recognise a tool result the operator policy blocked, and the rules that decided it. */
+export function parsePolicyBlock(output: string | null): PolicyBlock | null {
+  if (output === null) return null;
+  const match = POLICY_BLOCK_PATTERN.exec(output);
+  if (match === null) return null;
+  const ruleIdentifiers = [...(match[1] ?? "").matchAll(/"([^"]+)"/g)].map((entry) => entry[1] as string);
+  return { ruleIdentifiers };
+}
+
 export type ToolCardModel = {
   callId: string;
   tool: string;
@@ -17,6 +30,7 @@ export type ToolCardModel = {
   output: string | null;
   outputTruncated: boolean;
   openByDefault: boolean;
+  policyBlock: PolicyBlock | null;
 };
 
 export type ActivityPhase =
@@ -77,7 +91,7 @@ function toolNameOf(event: TurnEvent): string {
   return nonEmpty(event.tool) ?? "";
 }
 
-type MutableCard = Omit<ToolCardModel, "openByDefault" | "label" | "kind"> & { resultSeen: boolean };
+type MutableCard = Omit<ToolCardModel, "openByDefault" | "label" | "kind" | "policyBlock"> & { resultSeen: boolean };
 
 function newCard(callId: string, tool: string): MutableCard {
   return {
@@ -113,6 +127,7 @@ function finishCard(card: MutableCard): ToolCardModel {
     output: card.output,
     outputTruncated: card.outputTruncated,
     openByDefault: card.status === "failed",
+    policyBlock: parsePolicyBlock(card.output),
   };
 }
 

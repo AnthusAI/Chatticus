@@ -152,6 +152,7 @@ function toolCard(tool: string, path: string, status: ToolCardModel["status"]): 
     output: null,
     outputTruncated: false,
     openByDefault: false,
+    policyBlock: null,
   };
 }
 
