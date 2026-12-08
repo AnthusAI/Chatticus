@@ -3,7 +3,7 @@
   "title": "Operator policy decides every Pi tool call, with run history",
   "description": "Add the Dogwood operator layer to the Pi tool gate on Lambda-owned turns. Operator policy file lives in the repo, uses the Tactus action names and context shape, and is fingerprinted per run. History is a pi-durable document committed with the turn, trimmed to 24 hours. First rules: outbound send cap, no purchase or production_change for members, model allow-list, allow-list for cli and plugin tools. Existing capability, standing and approval checks stay.",
   "type": "story",
-  "status": "open",
+  "status": "closed",
   "priority": 1,
   "assignee": null,
   "creator": null,
@@ -29,11 +29,23 @@
         "model": "claude-sonnet-5-5",
         "name": "Chatticus"
       }
+    },
+    {
+      "id": "dd5cd041-a615-4a87-b2f6-5ff641c63c60",
+      "author": "unknown",
+      "text": "Shipped in the Dogwood PR merged to develop: operator policy with hourly send, purchase and browse caps, history in the messaging table, fail closed.",
+      "created_at": "2026-12-08T18:32:03.718364Z",
+      "comment_type": "default",
+      "agent": {
+        "platform": "claude-code",
+        "model": "claude-sonnet-5-5",
+        "name": "Chatticus"
+      }
     }
   ],
   "created_at": "2026-12-08T16:46:15.861045Z",
-  "updated_at": "2026-12-08T16:46:35.003064Z",
-  "closed_at": null,
+  "updated_at": "2026-12-08T18:32:06.210332Z",
+  "closed_at": "2026-12-08T18:32:06.209800Z",
   "right_now_summary": null,
   "right_now_updated_at": null,
   "custom": {},

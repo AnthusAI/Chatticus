@@ -3,7 +3,7 @@
   "title": "Spike: Dogwood live authorizer inside the Pi tool gate",
   "description": "Measure @aws/dogwood-wasm in the Lambda owner and the computer owner: cold-start cost, decision latency, history size, behavior when a wasm trap occurs, and takeover between owners. Output is a written result and a go or no-go; spikes are throwaway and stay out of conversation/src.",
   "type": "story",
-  "status": "open",
+  "status": "closed",
   "priority": 1,
   "assignee": null,
   "creator": null,
@@ -24,11 +24,23 @@
         "model": "claude-sonnet-5-5",
         "name": "Chatticus"
       }
+    },
+    {
+      "id": "23af0e2c-fc43-491d-8840-b1dbea5c0fa1",
+      "author": "unknown",
+      "text": "Done: spikes/dogwood-pi-gate/README.md. Go. Module load 31 ms, construction 69 ms, decisions p50 90 microseconds. Lambda cold start not measured (needs AWS).",
+      "created_at": "2026-12-08T18:32:03.150499Z",
+      "comment_type": "default",
+      "agent": {
+        "platform": "claude-code",
+        "model": "claude-sonnet-5-5",
+        "name": "Chatticus"
+      }
     }
   ],
   "created_at": "2026-12-08T16:46:15.026545Z",
-  "updated_at": "2026-12-08T16:46:15.438417Z",
-  "closed_at": null,
+  "updated_at": "2026-12-08T18:32:05.696164Z",
+  "closed_at": "2026-12-08T18:32:05.695687Z",
   "right_now_summary": null,
   "right_now_updated_at": null,
   "custom": {},
