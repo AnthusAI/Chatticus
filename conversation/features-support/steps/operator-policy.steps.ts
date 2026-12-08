@@ -10,6 +10,7 @@ type OperatorPolicyScenario = {
 	readonly clock: FakeClock;
 	decider: OperatorPolicyDecider;
 	eventCounter: number;
+	role: string;
 	readonly verdicts: OperatorPolicyVerdict[];
 };
 
@@ -22,6 +23,7 @@ const newDecider = (store: InMemoryPolicyHistoryStore, clock: FakeClock, scenari
 		turnId: "turn-1",
 		now: () => clock.now(),
 		newEventIdentifier: () => `event-${(scenario().eventCounter += 1)}`,
+		resolveFacts: async () => ({ actingUser: "ryan", organization: "anthus", role: scenario().role, bot: "ada", channel: "general", turn: "turn-1" }),
 	});
 
 const scenarioOf = (world: ChatticusWorld): OperatorPolicyScenario => {
@@ -41,9 +43,25 @@ const sendMessages = async (world: ChatticusWorld, count: number): Promise<void>
 Given("a conversation with an operator policy", function (this: ChatticusWorld) {
 	const store = new InMemoryPolicyHistoryStore();
 	const clock = new FakeClock();
-	const scenario: OperatorPolicyScenario = { store, clock, eventCounter: 0, verdicts: [], decider: null as never };
+	const scenario: OperatorPolicyScenario = { store, clock, eventCounter: 0, role: "owner", verdicts: [], decider: null as never };
 	scenario.decider = newDecider(store, clock, () => scenario);
 	scenarios.set(this, scenario);
+});
+
+Given("the acting person is {string}", function (this: ChatticusWorld, role: string) {
+	scenarioOf(this).role = role;
+});
+
+When("the bot purchases {string}", async function (this: ChatticusWorld, item: string) {
+	const scenario = scenarioOf(this);
+	scenario.clock.advanceSeconds(1);
+	scenario.verdicts.push(await scenario.decider.decide("purchase", { item }));
+});
+
+Then("the last purchase is denied by the rule {string}", function (this: ChatticusWorld, ruleIdentifier: string) {
+	const verdict = scenarioOf(this).verdicts.at(-1);
+	assert.ok(verdict && !verdict.allowed, "The last purchase was not denied.");
+	assert.deepEqual(verdict.ruleIdentifiers, [ruleIdentifier]);
 });
 
 Given("the policy history cannot be written", function (this: ChatticusWorld) {
@@ -112,4 +130,8 @@ Then("the denial reads {string}", function (this: ChatticusWorld, text: string) 
 
 Then("the call is denied", function (this: ChatticusWorld) {
 	assert.equal(scenarioOf(this).verdicts.at(-1)?.allowed, false);
+});
+
+Then("the call is allowed", function (this: ChatticusWorld) {
+	assert.equal(scenarioOf(this).verdicts.at(-1)?.allowed, true);
 });

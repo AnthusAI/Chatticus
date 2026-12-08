@@ -80,6 +80,7 @@ export function modelGatewayFor(world: ChatticusWorld): ModelGatewayDependencies
 			},
 		},
 		monthlyModelSpendCeilingUsd: Decimal.parse(DEFAULT_MONTHLY_MODEL_SPEND_CEILING_USD),
+		memberships: world.messagingStore(),
 		policyHistory: new DynamoPolicyHistoryStore(world.messagingTable.client, world.messagingTable.tableName),
 		newPolicyEventIdentifier: () => world.ids.next(),
 	};

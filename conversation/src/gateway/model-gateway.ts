@@ -4,6 +4,7 @@ import type { Decimal } from "../budget/decimal.ts";
 import type { TurnControlStore } from "../domain/turns.ts";
 import type { GatewayObservationSink } from "../ledger/gateway-observation.ts";
 import type { ModelSpendReader } from "../ledger/model-spend.ts";
+import type { MessagingStore } from "../store/messaging-store.ts";
 import type { PolicyHistoryStore } from "../policy/dogwood/policy-history-store.ts";
 import { OPENAI_MODEL_PRICES } from "../ledger/vendor-prices.ts";
 import { errorNameOf } from "../observability/log-line.ts";
@@ -66,6 +67,8 @@ export type ModelGatewayDependencies = {
 	readonly monthlyModelSpendCeilingUsd: Decimal;
 	/** Where the operator policy keeps the calls it has decided, which only the control plane writes. */
 	readonly policyHistory: PolicyHistoryStore;
+	/** Where the membership of the person a turn acts for is read, for the operator policy's facts. */
+	readonly memberships: Pick<MessagingStore, "getMembership">;
 	/** A fresh identifier for each call the operator policy records. */
 	readonly newPolicyEventIdentifier: () => string;
 };

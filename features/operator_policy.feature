@@ -27,6 +27,16 @@ Feature: The organization's operator policy decides every agent tool call
     And the bot sends 1 more message
     Then the last send is allowed
 
+  Scenario: A member acting for the run cannot purchase
+    Given the acting person is "member"
+    When the bot purchases "a desk lamp"
+    Then the last purchase is denied by the rule "members_cannot_purchase"
+
+  Scenario: An owner acting for the run can purchase
+    Given the acting person is "owner"
+    When the bot purchases "a desk lamp"
+    Then the call is allowed
+
   Scenario: A tool the policy does not cover is denied
     When the bot calls the tool "mystery_tool"
     Then the call is denied

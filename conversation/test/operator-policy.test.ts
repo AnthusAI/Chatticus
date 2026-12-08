@@ -17,6 +17,7 @@ const deciderOver = (store: InMemoryPolicyHistoryStore, startMilliseconds: numbe
 		turnId: "turn-1",
 		now: () => new Date((milliseconds += 1000)),
 		newEventIdentifier: () => `event-${(counter += 1)}`,
+		resolveFacts: async () => ({ actingUser: "ryan", organization: "anthus", role: "owner", bot: "ada", channel: "general", turn: "turn-1" }),
 		...(policySource === undefined ? {} : { policySource }),
 	});
 };
