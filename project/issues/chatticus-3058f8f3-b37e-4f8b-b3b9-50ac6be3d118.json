@@ -1,0 +1,40 @@
+{
+  "id": "chatticus-3058f8f3-b37e-4f8b-b3b9-50ac6be3d118",
+  "title": "Pass resolved relationship facts into Dogwood as context.operator",
+  "description": "Resolve acting user, organization, role, teams, bot, channel, turn and a bounded granted-resource list after the admission check and give it to the operator layer as the shape in the design doc (ids and enumerated values only, no names or emails). Same shape for the Tactus runtime once the Tactus ask is accepted; ask the Tactus project in parallel with the proposal file.",
+  "type": "story",
+  "status": "open",
+  "priority": 1,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-c42a235f-d61c-473e-99d8-d149d652304e",
+  "labels": [
+    "policy"
+  ],
+  "dependencies": [],
+  "comments": [
+    {
+      "id": "892a2d57-5da2-4530-8d74-2b98f34ee3c3",
+      "author": "unknown",
+      "text": "Feature: Operator context\n  Scenario: A rule reads the acting user's role\n    Given an operator rule forbidding send for members\n    Then a member's send is blocked and an owner's is not\n  Scenario: Facts change during a run\n    When a member is promoted mid-run\n    Then new facts apply from the next decision and the change is recorded\n  Scenario: A missing fact is a deny",
+      "created_at": "2026-12-08T16:46:20.438021Z",
+      "comment_type": "default",
+      "agent": {
+        "platform": "claude-code",
+        "model": "claude-sonnet-5-5",
+        "name": "Chatticus"
+      }
+    }
+  ],
+  "created_at": "2026-12-08T16:46:20.103913Z",
+  "updated_at": "2026-12-08T16:46:20.447004Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-sonnet-5-5",
+    "name": "Chatticus"
+  }
+}

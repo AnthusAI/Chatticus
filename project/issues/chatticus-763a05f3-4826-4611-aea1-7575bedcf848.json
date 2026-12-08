@@ -1,0 +1,40 @@
+{
+  "id": "chatticus-763a05f3-4826-4611-aea1-7575bedcf848",
+  "title": "Spike: where OpenFGA runs without a relational instance",
+  "description": "OpenFGA supports Postgres, MySQL and SQLite only; AGENTS.md forbids a relational instance. Measure OpenFGA on Fargate with Aurora Serverless v2 pausing at zero (resume time, check latency, idle and active cost) against Amazon Verified Permissions with Cedar. Output a decision and a RelationshipAuthorizer port definition. Recorded in docs/FEASIBILITY_TESTS.md style. Ryan decides if the answer needs an exception to the rule.",
+  "type": "story",
+  "status": "open",
+  "priority": 1,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-c42a235f-d61c-473e-99d8-d149d652304e",
+  "labels": [
+    "policy"
+  ],
+  "dependencies": [],
+  "comments": [
+    {
+      "id": "805d57b2-e993-49f3-bae7-d69a215d17b4",
+      "author": "unknown",
+      "text": "Feature: Relationship authorizer spike\n  Scenario: Check latency after the database was paused\n    Then the first check returns within the target and later checks within 50 ms\n  Scenario: The store is unreachable\n    Then the check answers deny",
+      "created_at": "2026-12-08T16:46:18.775061Z",
+      "comment_type": "default",
+      "agent": {
+        "platform": "claude-code",
+        "model": "claude-sonnet-5-5",
+        "name": "Chatticus"
+      }
+    }
+  ],
+  "created_at": "2026-12-08T16:46:18.323675Z",
+  "updated_at": "2026-12-08T16:46:18.784005Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-sonnet-5-5",
+    "name": "Chatticus"
+  }
+}

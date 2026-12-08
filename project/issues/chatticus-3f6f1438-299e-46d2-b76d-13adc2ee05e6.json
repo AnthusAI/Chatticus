@@ -1,0 +1,40 @@
+{
+  "id": "chatticus-3f6f1438-299e-46d2-b76d-13adc2ee05e6",
+  "title": "Spike: Dogwood live authorizer inside the Pi tool gate",
+  "description": "Measure @aws/dogwood-wasm in the Lambda owner and the computer owner: cold-start cost, decision latency, history size, behavior when a wasm trap occurs, and takeover between owners. Output is a written result and a go or no-go; spikes are throwaway and stay out of conversation/src.",
+  "type": "story",
+  "status": "open",
+  "priority": 1,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-c42a235f-d61c-473e-99d8-d149d652304e",
+  "labels": [
+    "policy"
+  ],
+  "dependencies": [],
+  "comments": [
+    {
+      "id": "4c30c330-4eec-4f8d-8b0e-5e53de6054a3",
+      "author": "unknown",
+      "text": "Feature: Dogwood in the Pi gate spike\n  Scenario: A decision is made in-process\n    Given a Pi turn with a Dogwood policy that forbids a tool after a read\n    When the model calls the tool after the read\n    Then the call is blocked with the rule id\n  Scenario: A thrown authorizer is a deny\n    Given the authorizer throws\n    Then the tool call is blocked and the turn continues",
+      "created_at": "2026-12-08T16:46:15.428769Z",
+      "comment_type": "default",
+      "agent": {
+        "platform": "claude-code",
+        "model": "claude-sonnet-5-5",
+        "name": "Chatticus"
+      }
+    }
+  ],
+  "created_at": "2026-12-08T16:46:15.026545Z",
+  "updated_at": "2026-12-08T16:46:15.438417Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-sonnet-5-5",
+    "name": "Chatticus"
+  }
+}

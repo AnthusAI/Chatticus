@@ -1,0 +1,27 @@
+{
+  "id": "chatticus-c42a235f-d61c-473e-99d8-d149d652304e",
+  "title": "Policy for agent actions: OpenFGA relationships and Dogwood rules",
+  "description": "Design: /mnt/project-files/policy/openfga-dogwood-design.md (project files). Tactus ask: /mnt/project-files/policy/tactus-context-api-proposal.md.\n\nOpenFGA answers who may reach an organization, channel, board or resource. Dogwood answers whether this run may take this action now, given what it already did. A real action passes both. Chatticus runs Pi on pi-durable, not Tactus, so Dogwood enters through the @aws/dogwood-wasm live authorizer in the Pi tool gate, using Tactus's action vocabulary so one operator policy also works when Tactus procedures run. OpenFGA needs Postgres or MySQL, which conflicts with the no-relational-instance rule, so it sits behind a RelationshipAuthorizer port and a spike decides where it runs. Stories are in build order; the Dogwood stories do not depend on the OpenFGA decision.",
+  "type": "epic",
+  "status": "open",
+  "priority": 1,
+  "assignee": null,
+  "creator": null,
+  "parent": null,
+  "labels": [
+    "policy"
+  ],
+  "dependencies": [],
+  "comments": [],
+  "created_at": "2026-12-08T16:46:14.612151Z",
+  "updated_at": "2026-12-08T16:46:14.613062Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-sonnet-5-5",
+    "name": "Chatticus"
+  }
+}

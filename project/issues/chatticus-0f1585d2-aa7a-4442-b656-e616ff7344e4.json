@@ -1,0 +1,40 @@
+{
+  "id": "chatticus-0f1585d2-aa7a-4442-b656-e616ff7344e4",
+  "title": "Operator policy decides every Pi tool call, with run history",
+  "description": "Add the Dogwood operator layer to the Pi tool gate on Lambda-owned turns. Operator policy file lives in the repo, uses the Tactus action names and context shape, and is fingerprinted per run. History is a pi-durable document committed with the turn, trimmed to 24 hours. First rules: outbound send cap, no purchase or production_change for members, model allow-list, allow-list for cli and plugin tools. Existing capability, standing and approval checks stay.",
+  "type": "story",
+  "status": "open",
+  "priority": 1,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-c42a235f-d61c-473e-99d8-d149d652304e",
+  "labels": [
+    "policy"
+  ],
+  "dependencies": [],
+  "comments": [
+    {
+      "id": "9471ff3b-50c3-480f-922a-8ac151cde97f",
+      "author": "unknown",
+      "text": "Feature: Operator policy\n  Scenario: A rate limit counts earlier calls\n    Given an operator policy allowing 3 send calls per 10 minutes\n    When the bot attempts a fourth send in the window\n    Then the call is blocked by the operator rule and the other three ran\n  Scenario: History survives a park and takeover\n    Given 2 sends before the turn parks\n    When the computer owner takes over and attempts 2 more\n    Then the second is blocked\n  Scenario: A changed operator file while a run is open\n    Then the run keeps the policy it started with until it ends",
+      "created_at": "2026-12-08T16:46:16.244716Z",
+      "comment_type": "default",
+      "agent": {
+        "platform": "claude-code",
+        "model": "claude-sonnet-5-5",
+        "name": "Chatticus"
+      }
+    }
+  ],
+  "created_at": "2026-12-08T16:46:15.861045Z",
+  "updated_at": "2026-12-08T16:46:16.253876Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-sonnet-5-5",
+    "name": "Chatticus"
+  }
+}

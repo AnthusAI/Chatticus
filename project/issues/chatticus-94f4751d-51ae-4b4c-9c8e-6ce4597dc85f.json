@@ -1,0 +1,40 @@
+{
+  "id": "chatticus-94f4751d-51ae-4b4c-9c8e-6ce4597dc85f",
+  "title": "OpenFGA model, tuple writer and turn-admission checks",
+  "description": "Draft model in the design doc, reviewed against a real development organization. One RelationshipWriter writes membership, channel participants and bot ownership to DynamoDB and enqueues tuple changes; a worker applies them idempotently and a reconciler repairs drift. Checks at turn admission and in the board, channel log, mailbox, listing, task and member-file paths. In-memory port for Gherkin plus a contract suite against a real OpenFGA container. Replaces the scattered participant and ownership assertions in the HTTP helpers.",
+  "type": "story",
+  "status": "open",
+  "priority": 1,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-c42a235f-d61c-473e-99d8-d149d652304e",
+  "labels": [
+    "policy"
+  ],
+  "dependencies": [],
+  "comments": [
+    {
+      "id": "14e1c30a-013f-4e8a-9c81-9f858f5c6cc6",
+      "author": "unknown",
+      "text": "Feature: Relationship checks\n  Scenario: A removed member cannot finish a turn\n    Given a member's turn is running\n    When the owner removes them\n    Then the next tool call is denied\n  Scenario: A member cannot read a channel they are not in\n  Scenario: A bot acting for one user cannot write another user's board\n  Scenario: The relationship service is down\n    Then every data tool is denied with a retryable message",
+      "created_at": "2026-12-08T16:46:19.618378Z",
+      "comment_type": "default",
+      "agent": {
+        "platform": "claude-code",
+        "model": "claude-sonnet-5-5",
+        "name": "Chatticus"
+      }
+    }
+  ],
+  "created_at": "2026-12-08T16:46:19.227452Z",
+  "updated_at": "2026-12-08T16:46:19.627761Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-sonnet-5-5",
+    "name": "Chatticus"
+  }
+}
