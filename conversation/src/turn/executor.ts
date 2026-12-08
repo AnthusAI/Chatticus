@@ -24,6 +24,8 @@ import { CommitOutcomeUnknown, findStorageFailure, OwnershipLost } from "../pi/e
 import { chatticusExtensions } from "../pi/extension.ts";
 import { type ComputerToolCall, type ComputerToolHandoff, computerToolsExtension } from "../pi/computer-tools.ts";
 import { type ToolGateDependencies, toolGateExtension } from "../pi/gate.ts";
+import { OperatorPolicyDecider } from "../policy/dogwood/operator-policy-decider.ts";
+import { DynamoPolicyHistoryStore } from "../policy/dogwood/policy-history-store.ts";
 import { botBoardToolExtensions } from "../pi/bot-board-tool.ts";
 import { taskToolExtensions } from "../pi/task-tool.ts";
 import { primaryHumanParticipant } from "../domain/channels.ts";
@@ -244,7 +246,7 @@ class TurnAttempt {
 							this.deps.boards,
 						)),
 				(this.deps.computerTools ?? computerToolsExtension)(this.computerHandoff()),
-				toolGateExtension(this.toolGateDependencies()),
+				toolGateExtension(this.toolGateDependencies(), this.operatorPolicyDecider()),
 			],
 			context: this.context,
 			env: this.deps.env,
@@ -354,6 +356,19 @@ class TurnAttempt {
 		await completeTurn(this.deps.turns, this.job.tenantId, this.job.turnId, this.attemptId, reply.messageSeq, completedEventBody(reply.body));
 		await requestPendingErasureCompletion(this.deps, this.job.tenantId, this.turn.channelId);
 		return "done";
+	}
+
+	private operatorPolicy: OperatorPolicyDecider | null = null;
+
+	private operatorPolicyDecider(): OperatorPolicyDecider {
+		this.operatorPolicy ??= new OperatorPolicyDecider({
+			store: new DynamoPolicyHistoryStore(this.deps.client, this.deps.messagingTableName),
+			scope: { tenantId: this.job.tenantId, botId: this.job.botId, channelId: this.turn.channelId },
+			turnId: this.job.turnId,
+			now: () => this.deps.turns.clock.now(),
+			newEventIdentifier: () => this.deps.turns.ids.next(),
+		});
+		return this.operatorPolicy;
 	}
 
 	private toolGateDependencies(): ToolGateDependencies {
@@ -592,6 +607,7 @@ class TurnAttempt {
 			closing.promise,
 		]);
 		closing.cancel();
+		await this.operatorPolicy?.dispose();
 	}
 
 	private async guard(session: OwnerSession): Promise<void> {

@@ -30,6 +30,7 @@
     "@aws-sdk/client-ssm": "3.1146.0",
     "@aws-sdk/client-sts": "3.1146.0",
     "@aws-sdk/signature-v4": "3.374.0",
+    "@aws/dogwood-wasm": "1.2.0",
     "@chatticus/host-protocol": "*",
     "@earendil-works/chord": "1.0.2",
     "@earendil-works/pi-ai": "1.0.2",

@@ -29,6 +29,7 @@ import {
 import type { MemberStanding } from "../policy/authorization-ceiling.ts";
 import { CONSEQUENTIAL_ACTION_TYPES } from "../policy/models.ts";
 import { stringArguments } from "./computer-tools.ts";
+import type { OperatorPolicyVerdict } from "../policy/dogwood/operator-policy-decider.ts";
 
 /** What the gate reads about the turn it guards. */
 export type ToolGateDependencies = {
@@ -38,6 +39,11 @@ export type ToolGateDependencies = {
 	/** The standing of the member who posted the turn's prompt, for one consequential action type or none. */
 	readonly resolveStanding: (actionType: string | null) => Promise<MemberStanding>;
 };
+
+/** What the extension asks of the operator layer: a verdict for one call, with the call recorded in the conversation's history. */
+export interface OperatorPolicyLayer {
+	decide(toolName: string, toolArguments: Readonly<Record<string, string>>): Promise<OperatorPolicyVerdict>;
+}
 
 /** The gate's answer for one call. */
 export type ToolGateVerdict = { readonly allowed: true } | { readonly allowed: false; readonly reason: string };
@@ -127,17 +133,21 @@ export const UNGATED_TOOL_NAMES: ReadonlySet<string> = new Set([TASK_TOOL_NAME, 
  * Registered once for every tool the model has, whichever extension defines it.
  *
  * @param deps The turn's grant and standing.
+ * @param operatorPolicy The operator layer, asked after the turn's authority allows a call.
  * @returns The extension to install.
  */
-export function toolGateExtension(deps: ToolGateDependencies): Extension {
+export function toolGateExtension(deps: ToolGateDependencies, operatorPolicy: OperatorPolicyLayer): Extension {
 	return defineExtension({
 		name: "chatticus-tool-gate",
 		hooks: [
 			hook(ToolTask, {
 				beforeTool: async (call) => {
 					if (UNGATED_TOOL_NAMES.has(call.name)) return undefined;
-					const verdict = await evaluateModelToolRequest(deps, call.name, stringArguments(call.arguments));
-					return verdict.allowed ? undefined : { block: verdict.reason };
+					const toolArguments = stringArguments(call.arguments);
+					const authorityVerdict = await evaluateModelToolRequest(deps, call.name, toolArguments);
+					if (!authorityVerdict.allowed) return { block: authorityVerdict.reason };
+					const operatorVerdict = await operatorPolicy.decide(call.name, toolArguments);
+					return operatorVerdict.allowed ? undefined : { block: operatorVerdict.reason };
 				},
 			}),
 		],

@@ -1,0 +1,87 @@
+import { describe, expect, it } from "vitest";
+import { OperatorPolicyDecider } from "../src/policy/dogwood/operator-policy-decider.ts";
+import { PLATFORM_OPERATOR_POLICY_SOURCE, ruleIdentifiersOf } from "../src/policy/dogwood/operator-policy.ts";
+import { InMemoryPolicyHistoryStore } from "../src/policy/dogwood/policy-history-store.ts";
+import { DOGWOOD_TOOL_INPUT_FIELDS, buildToolActionSchema } from "../src/policy/dogwood/tool-action-schema.ts";
+import { loadDogwoodModule } from "../src/policy/dogwood/dogwood-module.ts";
+
+const scope = { tenantId: "anthus", botId: "ada", channelId: "general" };
+
+const deciderOver = (store: InMemoryPolicyHistoryStore, startMilliseconds: number, policySource?: string) => {
+	let milliseconds = startMilliseconds;
+	let counter = 0;
+	return new OperatorPolicyDecider({
+		store,
+		scope,
+		turnId: "turn-1",
+		now: () => new Date((milliseconds += 1000)),
+		newEventIdentifier: () => `event-${(counter += 1)}`,
+		...(policySource === undefined ? {} : { policySource }),
+	});
+};
+
+describe("the platform operator policy", () => {
+	it("gives every rule an identifier", () => {
+		expect(ruleIdentifiersOf(PLATFORM_OPERATOR_POLICY_SOURCE).length).toBe(PLATFORM_OPERATOR_POLICY_SOURCE.split("@id(").length - 1);
+	});
+
+	it("validates against the action schema of the tools", () => {
+		const report = loadDogwoodModule().validate(PLATFORM_OPERATOR_POLICY_SOURCE, buildToolActionSchema());
+		expect(report.errors).toEqual([]);
+		expect(report.passed).toBe(true);
+	});
+
+	it("declares an action for every tool that has input fields", () => {
+		const schema = buildToolActionSchema();
+		for (const toolName of Object.keys(DOGWOOD_TOOL_INPUT_FIELDS)) expect(schema).toContain(`"tool.${toolName}"`);
+	});
+});
+
+describe("the operator policy decider", () => {
+	it("allows calls under the caps and denies the eleventh send in an hour with the rule id", async () => {
+		const decider = deciderOver(new InMemoryPolicyHistoryStore(), 1_800_000_000_000);
+		const verdicts = [];
+		for (let attempt = 0; attempt < 12; attempt += 1) verdicts.push(await decider.decide("send", { recipient: "a@example.com", body: "hi" }));
+		expect(verdicts.filter((verdict) => verdict.allowed).length).toBe(10);
+		const denial = verdicts[10];
+		expect(denial).toMatchObject({ allowed: false, ruleIdentifiers: ["cap_sends_per_hour"] });
+		await decider.dispose();
+	});
+
+	it("keeps the history across a rebuilt decider, as a takeover by another owner does", async () => {
+		const store = new InMemoryPolicyHistoryStore();
+		const first = deciderOver(store, 1_800_000_000_000);
+		for (let attempt = 0; attempt < 10; attempt += 1) await first.decide("send", { recipient: "a@example.com" });
+		await first.dispose();
+		const second = deciderOver(store, 1_800_000_100_000);
+		expect(await second.decide("send", { recipient: "a@example.com" })).toMatchObject({ allowed: false });
+		await second.dispose();
+	});
+
+	it("forgets calls older than the window", async () => {
+		const store = new InMemoryPolicyHistoryStore();
+		const first = deciderOver(store, 1_800_000_000_000);
+		for (let attempt = 0; attempt < 10; attempt += 1) await first.decide("send", { recipient: "a@example.com" });
+		await first.dispose();
+		const later = deciderOver(store, 1_800_000_000_000 + 2 * 3600 * 1000);
+		expect(await later.decide("send", { recipient: "a@example.com" })).toEqual({ allowed: true });
+		await later.dispose();
+	});
+
+	it("denies a tool the schema does not cover", async () => {
+		const decider = deciderOver(new InMemoryPolicyHistoryStore(), 1_800_000_000_000);
+		expect(await decider.decide("mystery_tool", {})).toMatchObject({ allowed: false });
+	});
+
+	it("denies when the policy source cannot be loaded", async () => {
+		const decider = deciderOver(new InMemoryPolicyHistoryStore(), 1_800_000_000_000, "permit(");
+		expect(await decider.decide("read_workspace", { path: "/workspace/a" })).toMatchObject({ allowed: false });
+	});
+
+	it("denies when the call cannot be recorded", async () => {
+		const store = new InMemoryPolicyHistoryStore();
+		store.failAppends = true;
+		const decider = deciderOver(store, 1_800_000_000_000);
+		expect(await decider.decide("read_workspace", { path: "/workspace/a" })).toMatchObject({ allowed: false });
+	});
+});
