@@ -11,7 +11,12 @@
   "labels": [
     "policy"
   ],
-  "dependencies": [],
+  "dependencies": [
+    {
+      "target": "chatticus-0f1585d2-aa7a-4442-b656-e616ff7344e4",
+      "type": "blocked-by"
+    }
+  ],
   "comments": [
     {
       "id": "b12b93ec-75cf-4377-b128-43c4cc644197",
@@ -27,7 +32,7 @@
     }
   ],
   "created_at": "2026-12-08T16:46:17.510106Z",
-  "updated_at": "2026-12-08T16:46:17.916317Z",
+  "updated_at": "2026-12-08T16:46:43.648330Z",
   "closed_at": null,
   "right_now_summary": null,
   "right_now_updated_at": null,
