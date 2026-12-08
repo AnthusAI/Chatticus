@@ -1,3 +1,4 @@
+import { DynamoPolicyHistoryStore } from "../src/policy/dogwood/policy-history-store.ts";
 import { Decimal } from "../src/budget/decimal.ts";
 import type { GatewayLogEvent, ModelGatewayDependencies } from "../src/gateway/model-gateway.ts";
 import { DynamoGatewayObservationSink } from "../src/ledger/gateway-observation.ts";
@@ -79,5 +80,7 @@ export function modelGatewayFor(world: ChatticusWorld): ModelGatewayDependencies
 			},
 		},
 		monthlyModelSpendCeilingUsd: Decimal.parse(DEFAULT_MONTHLY_MODEL_SPEND_CEILING_USD),
+		policyHistory: new DynamoPolicyHistoryStore(world.messagingTable.client, world.messagingTable.tableName),
+		newPolicyEventIdentifier: () => world.ids.next(),
 	};
 }

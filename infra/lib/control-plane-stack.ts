@@ -274,6 +274,7 @@ export class ControlPlaneStack extends cdk.Stack {
           sourceMap: true,
           banner: CREATE_REQUIRE_BANNER,
           externalModules: [],
+          nodeModules: ["@aws/dogwood-wasm"],
         },
       });
 

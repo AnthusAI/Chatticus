@@ -1,0 +1,1 @@
+{ "name": "dogwood-pi-gate-spike", "private": true, "dependencies": { "@aws/dogwood-wasm": "1.2.0" } }

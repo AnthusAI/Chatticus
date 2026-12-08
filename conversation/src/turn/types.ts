@@ -15,6 +15,7 @@ import type { ComputerToolHandoff } from "../pi/computer-tools.ts";
 import type { OwnerSessionDependencies, OwnerSessionFactory } from "../pi/session.ts";
 import type { ComputerHandoffDependencies } from "./park.ts";
 import type { FaultPlan } from "./fault-plan.ts";
+import type { OperatorPolicyLayer } from "../pi/gate.ts";
 import type { ErasureQueue } from "./sqs-queues.ts";
 
 /** The queue message that asks an executor to run a turn. */
@@ -95,6 +96,11 @@ export type ExecutorDeps = {
 	readonly ledger: VendorLedgerDependencies;
 	/** Which kind of owner this is; the turn index names the owner kind that last recorded a turn's cost. */
 	readonly ownerKind: TurnCostOwnerKind;
+	/**
+	 * Where the operator policy is decided. Absent, the owner decides in process from the conversation's history, which only
+	 * the control plane may do. A container owner supplies a layer that asks the host, because it must not hold the policy or the history.
+	 */
+	readonly operatorPolicy?: OperatorPolicyLayer;
 	/** Recorded as `claimed_by` on the turn. */
 	readonly workerLabel?: string;
 	readonly tuning?: Partial<ExecutorTuning>;

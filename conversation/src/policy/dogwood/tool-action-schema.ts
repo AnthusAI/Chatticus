@@ -1,0 +1,56 @@
+/**
+ * The Dogwood action schema of the agent's tools. Each tool is one action named as Tactus names tool actions, with the
+ * short string arguments a rule may read. Arguments that carry user content (file text, message bodies, edited text) are
+ * left out on purpose: policy history stores what a rule can read, and it must not hold what people wrote.
+ */
+
+/** The arguments of each tool that policy history keeps. A tool missing here is not decided by Dogwood and is denied. */
+export const DOGWOOD_TOOL_INPUT_FIELDS: Readonly<Record<string, readonly { readonly name: string; readonly required: boolean }[]>> = {
+	read_workspace: [{ name: "path", required: true }],
+	write_workspace: [{ name: "path", required: true }],
+	edit_workspace: [{ name: "path", required: true }],
+	run_terminal: [
+		{ name: "command", required: true },
+		{ name: "cwd", required: false },
+	],
+	browse: [{ name: "url", required: true }],
+	request_computer_capability: [
+		{ name: "capability", required: true },
+		{ name: "url", required: false },
+	],
+	send: [{ name: "recipient", required: true }],
+	purchase: [
+		{ name: "item", required: true },
+		{ name: "origin", required: false },
+	],
+};
+
+/** The longest value of one argument that policy history keeps. */
+export const MAXIMUM_LOGGED_ARGUMENT_CHARACTERS = 1000;
+
+/** The Cedar namespace of the schema. */
+export const POLICY_NAMESPACE = "Tactus";
+
+/** The fully qualified action id of a tool call. */
+export const actionIdentifierOfTool = (toolName: string): string => `${POLICY_NAMESPACE}::Action::tool.${toolName}`;
+
+/** The Cedar action schema for every tool in {@link DOGWOOD_TOOL_INPUT_FIELDS}. */
+export function buildToolActionSchema(): string {
+	const actions = Object.entries(DOGWOOD_TOOL_INPUT_FIELDS).map(([toolName, fields]) => {
+		const inputFields = fields.map((field) => `${field.name}${field.required ? "" : "?"}: String`).join(", ");
+		return `  action "tool.${toolName}" appliesTo { principal: [Agent], resource: [Procedure], context: { input: { ${inputFields} } } };`;
+	});
+	return `namespace ${POLICY_NAMESPACE} {\n  entity Agent;\n  entity Procedure;\n${actions.join("\n")}\n}`;
+}
+
+/** The arguments of a call restricted to the fields of its tool and trimmed to the history limit, or null for an unknown tool. */
+export function loggedInputOfCall(toolName: string, toolArguments: Readonly<Record<string, string>>): Record<string, string> | null {
+	const fields = DOGWOOD_TOOL_INPUT_FIELDS[toolName];
+	if (fields === undefined) return null;
+	const input: Record<string, string> = {};
+	for (const field of fields) {
+		const value = toolArguments[field.name];
+		if (value !== undefined) input[field.name] = value.slice(0, MAXIMUM_LOGGED_ARGUMENT_CHARACTERS);
+	}
+	return input;
+}

@@ -76,6 +76,16 @@ const ToolCardDetails: FC<{ card: ToolCardModel }> = ({ card }) => {
   }
   return (
     <div className="mt-1">
+      {card.policyBlock ? (
+        <div data-testid="policy-block" className="mt-1 rounded-xl bg-clay/10 px-3 py-2">
+          <p className="font-semibold text-clay">Blocked by organization policy</p>
+          <p className="mt-0.5 text-surface-foreground/70">
+            {card.policyBlock.ruleIdentifiers.length > 0
+              ? `Your organization's policy stopped this call. Rule: ${card.policyBlock.ruleIdentifiers.join(", ")}.`
+              : "Your organization's policy could not be evaluated, so this call was not allowed."}
+          </p>
+        </div>
+      ) : null}
       {shown && hasArguments ? (
         <>
           <BlockLabel>Arguments</BlockLabel>
@@ -140,14 +150,14 @@ export const ToolCard: FC<{ card: ToolCardModel }> = ({ card }) => {
       >
         <summary className="flex cursor-pointer select-none flex-wrap items-baseline gap-x-2 gap-y-0.5 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-cobalt/25">
           <span className="font-semibold">{card.label}</span>
-          {card.summary ? (
+          {card.summary || card.policyBlock ? (
             <span
               className={cn(
                 "min-w-0 flex-1 break-words",
                 card.status === "failed" ? "text-clay" : "text-surface-foreground/65",
               )}
             >
-              {card.summary}
+              {card.policyBlock ? "Blocked by organization policy" : card.summary}
             </span>
           ) : (
             <span className="flex-1" />
@@ -159,7 +169,7 @@ export const ToolCard: FC<{ card: ToolCardModel }> = ({ card }) => {
               card.status === "running" && "motion-safe:animate-pulse",
             )}
           >
-            {STATUS_TEXT[card.status]}
+            {card.policyBlock ? "Blocked" : STATUS_TEXT[card.status]}
           </span>
           {duration ? (
             <span className="shrink-0 font-mono text-[0.65rem] text-surface-foreground/45">{duration}</span>

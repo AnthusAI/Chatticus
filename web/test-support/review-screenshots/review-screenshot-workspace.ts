@@ -82,6 +82,18 @@ const planningReplyActivity: ToolActivityItem[] = [
     output_truncated: false,
     duration_ms: 4120,
   },
+  {
+    call_id: "call-send-summary",
+    tool: "send",
+    summary: "Send the summary to alex@example.com",
+    arguments: { recipient: "alex@example.com" },
+    arguments_truncated: false,
+    ok: false,
+    result_summary: "Blocked",
+    output: 'Tool call blocked: Blocked by organization policy rule "cap_sends_per_hour".',
+    output_truncated: false,
+    duration_ms: 12,
+  },
 ];
 
 function messageOf(channelId: string, seq: number, fields: Partial<Message> & Pick<Message, "author_kind" | "author_id" | "body">): Message {

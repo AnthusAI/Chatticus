@@ -241,3 +241,37 @@ describe("formatToolDuration and presentToolArguments", () => {
     assert.deepEqual(shown?.other, [["bytes", "5"]]);
   });
 });
+
+describe("policy blocks", () => {
+  it("recognises a call the operator policy blocked and names its rules", () => {
+    const [card] = reduceTurnActivity([
+      event("tool.call", 1, { call_id: "c1", tool: "send", summary: "Send a message" }),
+      event("tool.result", 2, {
+        call_id: "c1",
+        tool: "send",
+        ok: false,
+        output: 'Tool call blocked: Blocked by organization policy rule "cap_sends_per_hour".',
+      }),
+    ]).tools;
+    assert.deepEqual(card.policyBlock, { ruleIdentifiers: ["cap_sends_per_hour"] });
+    assert.equal(card.openByDefault, true);
+  });
+
+  it("recognises a block with no rule when the policy could not be evaluated", () => {
+    const [card] = reduceTurnActivity([
+      event("tool.call", 1, { call_id: "c1", tool: "send" }),
+      event("tool.result", 2, {
+        call_id: "c1",
+        tool: "send",
+        ok: false,
+        output: "Tool call blocked: Blocked by organization policy: the policy could not be evaluated, so the call was not allowed.",
+      }),
+    ]).tools;
+    assert.deepEqual(card.policyBlock, { ruleIdentifiers: [] });
+  });
+
+  it("does not treat an ordinary failure as a policy block", () => {
+    const [card] = reduceTurnActivity(failedCallTurn).tools;
+    assert.equal(card.policyBlock, null);
+  });
+});
