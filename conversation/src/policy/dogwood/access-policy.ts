@@ -25,10 +25,10 @@ unless { principal.organization == resource.organization };
 
 const ACCESS_ACTION_SCHEMA = `namespace Chatticus {
   entity Channel { organization: String };
-  entity User in [Channel] { organization: String, role: String };
-  action "read_channel" appliesTo { principal: [User], resource: [Channel], context: {} };
-  action "post_channel" appliesTo { principal: [User], resource: [Channel], context: {} };
-  action "add_channel_person" appliesTo { principal: [User], resource: [Channel], context: {} };
+  entity Actor in [Channel] { kind: String, organization: String, role: String };
+  action "read_channel" appliesTo { principal: [Actor], resource: [Channel], context: {} };
+  action "post_channel" appliesTo { principal: [Actor], resource: [Channel], context: {} };
+  action "add_channel_person" appliesTo { principal: [Actor], resource: [Channel], context: {} };
 }`;
 
 const RULE_IDENTIFIERS = [...ACCESS_POLICY_SOURCE.matchAll(/@id\("([^"]+)"\)/g)].map((match) => match[1] as string);
@@ -53,25 +53,36 @@ function authorizerForAccess(): LiveAuthorizer {
 	return sharedAuthorizer;
 }
 
+/** Who asks: a person, a bot or an external sender, in an organization. */
+export type AccessActor = {
+	readonly kind: "human" | "bot" | "external";
+	readonly id: string;
+	readonly organization: string;
+	readonly role: string;
+};
+
+/** The actor a signed-in caller is, or null when the caller has no user. */
+export const actorOfPrincipal = (principal: Principal): AccessActor | null =>
+	principal.userId === null ? null : { kind: "human", id: principal.userId, organization: principal.tenantId, role: principal.role ?? "none" };
+
 /**
- * Decide whether the caller may take an action on a channel, from the channel and the caller as the stores hold them.
- * Anything that stops the policy from deciding is a denial marked unavailable, never an allowance.
+ * Decide whether an actor may take an action on a channel, from the channel as the store holds it. Anything that stops
+ * the policy from deciding is a denial marked unavailable, never an allowance.
  *
- * @param principal The signed-in caller.
+ * @param actor Who asks.
  * @param channel The channel as stored.
- * @param action What the caller wants to do.
+ * @param action What the actor wants to do.
  * @param now The time of the decision.
  * @returns The verdict.
  */
-export function decideChannelAccess(principal: Principal, channel: Channel, action: ChannelAccessAction, now: Date = new Date()): AccessVerdict {
-	if (principal.userId === null) return { allowed: false, decidingRules: [], unavailable: false };
+export function decideActorChannelAccess(actor: AccessActor, channel: Channel, action: ChannelAccessAction, now: Date = new Date()): AccessVerdict {
 	try {
 		const channelEntity = { type: "Chatticus::Channel", id: channel.channelId };
-		const takesPart = channel.participants.some((participant) => participant.kind === "human" && participant.actorId === principal.userId);
-		const userEntity = {
-			type: "Chatticus::User",
-			id: principal.userId,
-			attrs: { organization: principal.tenantId, role: principal.role ?? "none" },
+		const takesPart = channel.participants.some((participant) => participant.kind === actor.kind && participant.actorId === actor.id);
+		const actorEntity = {
+			type: "Chatticus::Actor",
+			id: `${actor.kind}:${actor.id}`,
+			attrs: { kind: actor.kind, organization: actor.organization, role: actor.role },
 			parents: takesPart ? [channelEntity] : [],
 		};
 		const timestampSeconds = Math.max(Math.floor(now.getTime() / 1000), lastTimestampSeconds);
@@ -80,11 +91,11 @@ export function decideChannelAccess(principal: Principal, channel: Channel, acti
 			action: `Chatticus::Action::${action}`,
 			kind: "request",
 			timestamp: timestampSeconds,
-			principal: { type: userEntity.type, id: userEntity.id },
+			principal: { type: actorEntity.type, id: actorEntity.id },
 			resource: channelEntity,
 			logged: {},
 			context: {},
-			entities: [userEntity, { ...channelEntity, attrs: { organization: channel.tenantId } }],
+			entities: [actorEntity, { ...channelEntity, attrs: { organization: channel.tenantId } }],
 		});
 		if (decision?.allowed === true) return { allowed: true };
 		return {
@@ -96,4 +107,11 @@ export function decideChannelAccess(principal: Principal, channel: Channel, acti
 		console.error(JSON.stringify({ event: "access_policy_error", error: String(error) }));
 		return { allowed: false, decidingRules: [], unavailable: true };
 	}
+}
+
+/** Decide whether the signed-in caller may take an action on a channel. A caller with no user is denied. */
+export function decideChannelAccess(principal: Principal, channel: Channel, action: ChannelAccessAction, now: Date = new Date()): AccessVerdict {
+	const actor = actorOfPrincipal(principal);
+	if (actor === null) return { allowed: false, decidingRules: [], unavailable: false };
+	return decideActorChannelAccess(actor, channel, action, now);
 }

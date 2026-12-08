@@ -18,3 +18,9 @@ Who may touch a channel is decided by a second Dogwood policy, `conversation/src
 ## Host-side decisions
 
 A container owner holds neither the policy nor the history. It asks `POST /orgs/{tenant_id}/model-gateway/v1/policy/decide` with the same turn-bound token it uses for the model gateway, and a call the host cannot be asked about is denied. The model gateway itself refuses any model the price book does not list.
+
+## Facts about who the run acts for
+
+Rules can read `context.operator`: the acting user (the author of the message that started the turn), organization, role, bot, channel and turn, all ids or enumerated values. The host resolves them from the stored membership on every call, so a member removed during a turn loses their role at the next tool call. They are not stored in history. The first rule that uses them forbids `purchase` unless the acting user is an owner.
+
+Posting a message now goes through the access policy as well: `requireParticipant` decides `post_channel` for humans, bots and external senders. The bot board tool keeps its own board service scoping for now.

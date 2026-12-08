@@ -1,5 +1,6 @@
 import type { Context } from "hono";
 import { z } from "zod";
+import { operatorFactsResolver } from "../policy/dogwood/operator-facts.ts";
 import { OperatorPolicyDecider, POLICY_UNAVAILABLE_REASON } from "../policy/dogwood/operator-policy-decider.ts";
 import { admitGatewayToken, type ModelGatewayDependencies } from "./model-gateway.ts";
 
@@ -36,6 +37,13 @@ export async function policyDecisionHandler(c: Context, deps: ModelGatewayDepend
 		turnId: scope.turnId,
 		now: () => deps.clock.now(),
 		newEventIdentifier: deps.newPolicyEventIdentifier,
+		resolveFacts: operatorFactsResolver(deps.memberships, {
+			tenantId: scope.tenantId,
+			turnId: scope.turnId,
+			botId: turn.botId,
+			channelId: turn.channelId,
+			promptAuthorId: turn.promptAuthorId,
+		}),
 	});
 	try {
 		const verdict = await decider.decide(parsed.data.tool_name, parsed.data.arguments);

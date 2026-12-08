@@ -214,6 +214,7 @@ export async function composeFrontDoorApp(
 					modelSpend: new DynamoModelSpendReader({ client, tableName: messagingTableName }),
 					monthlyModelSpendCeilingUsd: monthlyModelSpendCeilingUsdFrom(environment),
 					policyHistory: new DynamoPolicyHistoryStore(client, messagingTableName),
+					memberships: store,
 					newPolicyEventIdentifier: () => randomUUID(),
 				};
 	const snapshotBucket = environment[SNAPSHOT_BUCKET_VARIABLE] ?? "";
