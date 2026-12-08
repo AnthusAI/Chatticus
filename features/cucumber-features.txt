@@ -200,3 +200,4 @@ features/channel_message_record.feature
 features/message_erasure.feature
 features/session_rebuild.feature
 features/operator_policy.feature
+features/host_policy_decisions.feature

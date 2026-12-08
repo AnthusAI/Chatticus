@@ -40,6 +40,7 @@ import { postVoiceMessageHandler } from "./routes/voice-messages.ts";
 import type { VoiceMessageDependencies } from "../domain/voice-messages.ts";
 import type { VendorLedgerDependencies } from "../ledger/vendor-ledger.ts";
 import { modelGatewayResponsesHandler, type ModelGatewayDependencies } from "../gateway/model-gateway.ts";
+import { policyDecisionHandler } from "../gateway/policy-decision.ts";
 import type { UserUnderstanding } from "../voice/understanding.ts";
 import type { MessageDependencies } from "../domain/messages.ts";
 import type { TurnControlStore } from "../domain/turns.ts";
@@ -575,6 +576,9 @@ export function createApp(deps: AppDeps): Hono {
 	if (modelGateway !== undefined) {
 		declareRoute(app, { method: "POST", path: "/orgs/:tenant_id/model-gateway/v1/responses", audience: "model-gateway" }, (c) =>
 			modelGatewayResponsesHandler(c, modelGateway),
+		);
+		declareRoute(app, { method: "POST", path: "/orgs/:tenant_id/model-gateway/v1/policy/decide", audience: "model-gateway" }, (c) =>
+			policyDecisionHandler(c, modelGateway),
 		);
 	}
 

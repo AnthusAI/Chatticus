@@ -23,7 +23,7 @@ import { type ChannelMessageDraft, recordInputLine, writeAttributedMessage } fro
 import { CommitOutcomeUnknown, findStorageFailure, OwnershipLost } from "../pi/errors.ts";
 import { chatticusExtensions } from "../pi/extension.ts";
 import { type ComputerToolCall, type ComputerToolHandoff, computerToolsExtension } from "../pi/computer-tools.ts";
-import { type ToolGateDependencies, toolGateExtension } from "../pi/gate.ts";
+import { type OperatorPolicyLayer, type ToolGateDependencies, toolGateExtension } from "../pi/gate.ts";
 import { OperatorPolicyDecider } from "../policy/dogwood/operator-policy-decider.ts";
 import { DynamoPolicyHistoryStore } from "../policy/dogwood/policy-history-store.ts";
 import { botBoardToolExtensions } from "../pi/bot-board-tool.ts";
@@ -358,10 +358,10 @@ class TurnAttempt {
 		return "done";
 	}
 
-	private operatorPolicy: OperatorPolicyDecider | null = null;
+	private operatorPolicy: OperatorPolicyLayer | null = null;
 
-	private operatorPolicyDecider(): OperatorPolicyDecider {
-		this.operatorPolicy ??= new OperatorPolicyDecider({
+	private operatorPolicyDecider(): OperatorPolicyLayer {
+		this.operatorPolicy ??= this.deps.operatorPolicy ?? new OperatorPolicyDecider({
 			store: new DynamoPolicyHistoryStore(this.deps.client, this.deps.messagingTableName),
 			scope: { tenantId: this.job.tenantId, botId: this.job.botId, channelId: this.turn.channelId },
 			turnId: this.job.turnId,
@@ -607,7 +607,7 @@ class TurnAttempt {
 			closing.promise,
 		]);
 		closing.cancel();
-		await this.operatorPolicy?.dispose();
+		await this.operatorPolicy?.dispose?.();
 	}
 
 	private async guard(session: OwnerSession): Promise<void> {

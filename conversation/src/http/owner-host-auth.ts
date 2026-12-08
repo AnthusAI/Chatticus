@@ -59,7 +59,7 @@ export type OwnerHostAuthDependencies = {
 
 const SESSION_TOKEN_PREFIX = "ct1.";
 const HOST_PATH = /^\/orgs\/([^/]+)\/host(\/.*)$/;
-const GATEWAY_PATH = /^\/orgs\/[^/]+\/model-gateway\/v1\/responses$/;
+const GATEWAY_PATH = /^\/orgs\/[^/]+\/model-gateway\/v1\/(responses|policy\/decide)$/;
 
 /**
  * Whether a request is the model gateway call, the one route that authenticates itself by its own token.

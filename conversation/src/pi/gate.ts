@@ -43,6 +43,7 @@ export type ToolGateDependencies = {
 /** What the extension asks of the operator layer: a verdict for one call, with the call recorded in the conversation's history. */
 export interface OperatorPolicyLayer {
 	decide(toolName: string, toolArguments: Readonly<Record<string, string>>): Promise<OperatorPolicyVerdict>;
+	dispose?(): Promise<void>;
 }
 
 /** The gate's answer for one call. */
