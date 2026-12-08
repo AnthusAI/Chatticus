@@ -1,0 +1,35 @@
+{
+  "id": "chatticus-b8d7e93e-d864-4457-9f4f-127b338480a3",
+  "title": "Edits, deletion, moderation and replies on channel messages",
+  "description": "Needed only if Papyrus moves its people's conversations onto channels (waiting on Ryan). Papyrus messages can be edited, deleted by their author, moderated and replied to. Chatticus messages are append-only log entries in Pi sessions, so these would be new entries that change what is shown. A bot must see the correction. Done: Gherkin scenarios for each action, and for what the bot sees afterwards.",
+  "type": "task",
+  "status": "open",
+  "priority": 2,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-4b241792-37db-48aa-9350-b041ea3aeb02",
+  "labels": [],
+  "dependencies": [],
+  "comments": [
+    {
+      "id": "ff31c213-29da-4153-84e4-a3df5082724e",
+      "author": "home",
+      "text": "Ryan 11-02: approved. People's conversations, forum threads included, move onto channels, so this task is on. Unaddressed messages must not start a turn. A channel with no bot stores nothing today (mailbox items are written per bot, and listing reads per bot), so forums carry a silent bot unless this changes.",
+      "created_at": "2026-11-02T16:03:25.642199Z",
+      "comment_type": "default"
+    },
+    {
+      "id": "1634f31f-b2f6-4355-8f9b-6bd6a17dfc15",
+      "author": "home",
+      "text": "After the consultation: edits, moderation and replies amend the channel record (chatticus-e4f1f2); the silent-bot note above is withdrawn. Deletion is split out into chatticus-c02220. Do this alongside the record.",
+      "created_at": "2026-11-02T16:32:14.975294Z",
+      "comment_type": "default"
+    }
+  ],
+  "created_at": "2026-11-02T15:33:53.470083Z",
+  "updated_at": "2026-11-02T16:32:14.975524Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {}
+}

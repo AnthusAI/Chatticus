@@ -8,6 +8,7 @@ import { defaultVendorPriceBook } from "../../../conversation/src/ledger/vendor-
 import { DynamoComputerActionStore } from "../../../conversation/src/store/action-store.ts";
 import { DynamoMessagingStore } from "../../../conversation/src/store/dynamo-messaging-store.ts";
 import { DynamoTurnControlStore } from "../../../conversation/src/store/turn-store.ts";
+import { RemoteOperatorPolicyLayer } from "../../../conversation/src/policy/dogwood/remote-operator-policy.ts";
 import { DEFAULT_TURN_MODEL } from "../../../conversation/src/turn/openai-models.ts";
 import { NO_OP_RUN_VISIBILITY, NO_OP_TURN_PROBES, NO_OP_TURN_RUNS } from "../../../conversation/src/turn/in-process-queues.ts";
 import type { ExecutorDeps, TurnExecutionJob } from "../../../conversation/src/turn/types.ts";
@@ -91,6 +92,7 @@ export function createContainerOwnerDeps(config: OwnerStoresConfig, credentials:
 		model: DEFAULT_TURN_MODEL,
 		ledger: { client, tableName: config.messagingTableName, prices: defaultVendorPriceBook(), now: () => new Date() },
 		ownerKind: "computer",
+		operatorPolicy: new RemoteOperatorPolicyLayer({ gatewayBaseUrl: config.gateway.baseUrl, tokenProvider: config.gateway.tokenProvider }),
 		workerLabel: "computer-host-owner",
 		turnRuns: NO_OP_TURN_RUNS,
 		turnProbes: NO_OP_TURN_PROBES,

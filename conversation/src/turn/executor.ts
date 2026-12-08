@@ -23,7 +23,9 @@ import { type ChannelMessageDraft, recordInputLine, writeAttributedMessage } fro
 import { CommitOutcomeUnknown, findStorageFailure, OwnershipLost } from "../pi/errors.ts";
 import { chatticusExtensions } from "../pi/extension.ts";
 import { type ComputerToolCall, type ComputerToolHandoff, computerToolsExtension } from "../pi/computer-tools.ts";
-import { type ToolGateDependencies, toolGateExtension } from "../pi/gate.ts";
+import { type OperatorPolicyLayer, type ToolGateDependencies, toolGateExtension } from "../pi/gate.ts";
+import { OperatorPolicyDecider } from "../policy/dogwood/operator-policy-decider.ts";
+import { DynamoPolicyHistoryStore } from "../policy/dogwood/policy-history-store.ts";
 import { botBoardToolExtensions } from "../pi/bot-board-tool.ts";
 import { taskToolExtensions } from "../pi/task-tool.ts";
 import { primaryHumanParticipant } from "../domain/channels.ts";
@@ -40,7 +42,13 @@ import { formatLogLine } from "../observability/log-line.ts";
 import { DEFAULT_TOKEN_FLUSH_BYTES, DEFAULT_TOKEN_FLUSH_MILLISECONDS, TokenCoalescer } from "./coalescer.ts";
 import { AgentEventDelivery, createAgentEventListener, TurnEventWriter, writeToolCallOnce } from "./event-stream.ts";
 import { redactSecrets } from "./tool-event-fields.ts";
+import type { MessagingStore } from "../store/messaging-store.ts";
+import { MESSAGE_BODY_INLINE_BYTES } from "../store/codecs/channel.ts";
+import { requestPendingErasureCompletion } from "./after-turn-erasure.ts";
 import { commitFinalAnswer, type FinalizeInputs, recordTurnCost } from "./finalize.ts";
+import { ModelCallWatch } from "./model-call-watch.ts";
+import { describePiEvents, describePiState } from "./pi-diagnostics.ts";
+import { rebuildDroppedSession } from "./rebuild-dropped-session.ts";
 import { armProbe } from "./probes.ts";
 import { computerToolUnavailableText, computerWorkRefusal, type ParkDependencies, parkOnComputerAction } from "./park.ts";
 import { buildSystemPrompt } from "./prompt.ts";
@@ -52,6 +60,8 @@ export const DEFAULT_EXECUTOR_TUNING: ExecutorTuning = {
 	renewIntervalMilliseconds: 20_000,
 	mailboxPollMilliseconds: 500,
 	yieldBelowMilliseconds: DEFAULT_YIELD_BELOW_MILLISECONDS,
+	modelCallDeadlineMilliseconds: 120_000,
+	maximumFruitlessYields: 1,
 	tokenFlushBytes: DEFAULT_TOKEN_FLUSH_BYTES,
 	tokenFlushMilliseconds: DEFAULT_TOKEN_FLUSH_MILLISECONDS,
 	retry: { maxRetries: 2, baseDelayMilliseconds: 1000 },
@@ -61,11 +71,29 @@ export const DEFAULT_EXECUTOR_TUNING: ExecutorTuning = {
 /** The longest the executor waits for Pi to deliver the events of the batch that settled the turn's last input. */
 const EVENT_DELIVERY_WAIT_MILLISECONDS = 2000;
 
+/** The text of a message whose mailbox item holds only a pointer, read from the channel record. */
+async function recordBodyOf(messaging: Pick<MessagingStore, "listMessages">, item: MailboxItem): Promise<string> {
+	const row = (await messaging.listMessages(item.tenantId, item.channelId, item.seq - 1)).find((message) => message.seq === item.seq);
+	return row === undefined || row.deletedAt !== undefined ? "" : row.body;
+}
+
+/** The body the completion event of a turn carries: the reply, unless it is longer than a row holds, when listeners read the message instead. */
+const completedEventBody = (body: string): string => (Buffer.byteLength(body, "utf8") > MESSAGE_BODY_INLINE_BYTES ? "" : body);
+
 /** The reason shown when a turn's prompt message cannot be found in the mailbox or the session. */
 export const MISSING_PROMPT_REASON = "The message this turn was meant to answer is missing.";
 
 /** The reason shown when the bot or channel of a turn no longer exists. */
 export const MISSING_SUBJECT_REASON = "The bot or the channel of this turn no longer exists.";
+
+/** The reason shown when the model provider accepted a request and then went silent past the deadline. */
+export const MODEL_CALL_DEADLINE_REASON = "The model provider did not answer in time, so the turn was stopped.";
+
+/** The reason shown when a turn handed itself on repeatedly without producing anything. */
+export const NO_PROGRESS_REASON = "The turn handed itself on without making progress, so it was stopped.";
+
+/** Milliseconds the executor gives Pi to withdraw an unanswered input and to close, so a model call that never returns cannot hold the function. */
+const ABORT_WAIT_MILLISECONDS = 2000;
 
 /** The reason on turn.reconciling when a Pi commit's outcome is unknown. */
 export const UNCERTAIN_COMMIT_REASON = "The conversation could not confirm its last write; the turn is being reconciled.";
@@ -97,6 +125,7 @@ const draftOf = (item: MailboxItem): Omit<ChannelMessageDraft, "body"> => ({
 	authorId: item.authorId,
 	addressedToBotId: item.addressedToBotId,
 	createdAt: item.createdAt,
+	...(item.origin === undefined ? {} : { origin: item.origin }),
 });
 
 const delay = (milliseconds: number): { promise: Promise<void>; cancel: () => void } => {
@@ -134,6 +163,7 @@ class TurnAttempt {
 	private stream: AgentEventStream | null = null;
 	private bot: Bot | null = null;
 	private channel: Channel | null = null;
+	private readonly modelWatch: ModelCallWatch;
 
 	constructor(job: TurnExecutionJob, deps: ExecutorDeps, tuning: ExecutorTuning, attemptId: string, turn: Turn) {
 		this.job = job;
@@ -142,6 +172,7 @@ class TurnAttempt {
 		this.attemptId = attemptId;
 		this.turn = turn;
 		this.context = deps.context ?? BACKGROUND_CONTEXT;
+		this.modelWatch = new ModelCallWatch(Date.now());
 		this.mailbox = { client: deps.client, tableName: deps.messagingTableName };
 		this.writer = new TurnEventWriter(deps.turns, job.tenantId, job.turnId, attemptId);
 		this.coalescer = new TokenCoalescer({
@@ -192,13 +223,15 @@ class TurnAttempt {
 		}
 		this.bot = bot;
 		this.channel = channel;
-		const session = await openOwnerSession(storageIdFor(this.job.tenantId, this.job.botId, this.turn.channelId), {
+		const sessionDependencies = {
 			client: this.deps.client,
 			s3: this.deps.s3,
 			tableName: this.deps.conversationsTableName,
 			bucket: this.deps.piSessionsBucket,
 			models: this.deps.models,
-			extensions: [
+			extensions: this.deps.executionProfile === "computerless"
+				? chatticusExtensions({ systemPrompt: () => buildSystemPrompt({ botName: bot.name, memory: bot.memory }) })
+				: [
 				...chatticusExtensions({
 					systemPrompt: () => buildSystemPrompt({ botName: bot.name, memory: bot.memory }),
 				}),
@@ -213,7 +246,7 @@ class TurnAttempt {
 							this.deps.boards,
 						)),
 				(this.deps.computerTools ?? computerToolsExtension)(this.computerHandoff()),
-				toolGateExtension(this.toolGateDependencies()),
+				toolGateExtension(this.toolGateDependencies(), this.operatorPolicyDecider()),
 			],
 			context: this.context,
 			env: this.deps.env,
@@ -221,7 +254,11 @@ class TurnAttempt {
 				retry: { maxRetries: this.tuning.retry.maxRetries, baseDelayMs: this.tuning.retry.baseDelayMilliseconds },
 				compaction: { keepRecentTokens: this.tuning.compaction.keepRecentTokens },
 			},
-		});
+		};
+		const session = await (this.deps.sessionFactory ?? openOwnerSession)(
+			storageIdFor(this.job.tenantId, this.job.botId, this.turn.channelId),
+			sessionDependencies,
+		);
 		this.session = session;
 		await recordStorageFence(this.deps.turns, this.job.tenantId, this.job.turnId, this.attemptId, session.fence);
 		await this.readJournal();
@@ -238,8 +275,15 @@ class TurnAttempt {
 		const root = await session.harness.root(this.context, { agent });
 		this.root = root;
 		await root.configure(agent, this.context);
+		await rebuildDroppedSession(this.deps, session, this.job.tenantId, this.job.botId, this.turn.channelId, this.context);
 		this.stream = await watchEvents(session.harness, root.id, this.context);
-		this.stream.start(createAgentEventListener(this.writer, this.coalescer, this.thinkingCoalescer, this.attemptId, this.delivery));
+		const forwardEvents = createAgentEventListener(this.writer, this.coalescer, this.thinkingCoalescer, this.attemptId, this.delivery);
+		this.stream.start(async (events) => {
+			this.modelWatch.observe(events, Date.now());
+			const batch = describePiEvents(events);
+			if (batch !== null) console.info(formatLogLine("pi_events", { turn_id: this.job.turnId, attempt: this.turn.attempt, ...batch }));
+			await forwardEvents(events);
+		});
 		this.renewTimer = setInterval(() => void this.renew(), this.tuning.renewIntervalMilliseconds);
 		return this.drive(session, root);
 	}
@@ -257,9 +301,13 @@ class TurnAttempt {
 			await this.waitForProgress();
 			await this.guard(session);
 			if (this.parkCall !== null) return this.parkOnComputer(this.parkCall);
+			if (this.modelCallExpired()) return this.failExpiredModelCall(root);
 			if (this.mustYield()) return this.yieldTurn();
 			await this.pumpMailbox(session, root);
-			if (this.inputs.some((input) => input.settled === null)) continue;
+			if (this.inputs.some((input) => input.settled === null)) {
+				if (this.endedRun() !== undefined) await this.withdrawQueuedInputs(root);
+				continue;
+			}
 			if (!closing) {
 				await beginClosing(this.deps.turns, this.job.tenantId, this.job.turnId, this.attemptId);
 				closing = true;
@@ -271,15 +319,27 @@ class TurnAttempt {
 		return this.conclude(session, root);
 	}
 
+	/** The input whose run ended without an answer (model error, fault, no model): Pi starts nothing after it. */
+	private endedRun(): TrackedInput | undefined {
+		return this.inputs.find((input) => input.settled?.status === "unanswered" && input.settled.reason !== "aborted");
+	}
+
+	/** A run that ends unanswered does not place the inputs queued behind it, so withdraw them and let the turn report the failure. */
+	private async withdrawQueuedInputs(root: Conversation): Promise<void> {
+		console.info(formatLogLine("queued_inputs_withdrawn", { turn_id: this.job.turnId, attempt: this.turn.attempt, unsettled_inputs: this.inputs.filter((input) => input.settled === null).length }));
+		await root.abort(this.context);
+	}
+
 	private async conclude(session: OwnerSession, root: Conversation): Promise<TurnExecutionOutcome> {
-		await this.delivery.untilSettled(this.inputs[this.inputs.length - 1]!.submission.id as number, EVENT_DELIVERY_WAIT_MILLISECONDS);
+		const concluding = this.endedRun() ?? this.inputs[this.inputs.length - 1]!;
+		await this.delivery.untilSettled(concluding.submission.id as number, EVENT_DELIVERY_WAIT_MILLISECONDS);
 		this.deps.faults?.maybeCrash("model_acceptance", "after");
 		await this.flushStreams();
 		await this.guard(session);
 		if (!(await renewAttempt(this.deps, this.job.tenantId, this.job.turnId, this.attemptId))) {
 			throw new AttemptLost();
 		}
-		const last = this.inputs[this.inputs.length - 1]!.settled!;
+		const last = concluding.settled!;
 		if (last.type !== "input" || last.status !== "done") {
 			if (last.status === "unanswered" && last.reason === "model_error") {
 				const { status, code, message } = summarizeProviderFailure(last.detail);
@@ -293,8 +353,22 @@ class TurnAttempt {
 		const reply = await commitFinalAnswer(inputs, last.answer);
 		await recordTurnCost(inputs, "completed", reply.messageSeq);
 		this.deps.faults?.maybeCrash("completion_append", "after");
-		await completeTurn(this.deps.turns, this.job.tenantId, this.job.turnId, this.attemptId, reply.messageSeq, reply.body);
+		await completeTurn(this.deps.turns, this.job.tenantId, this.job.turnId, this.attemptId, reply.messageSeq, completedEventBody(reply.body));
+		await requestPendingErasureCompletion(this.deps, this.job.tenantId, this.turn.channelId);
 		return "done";
+	}
+
+	private operatorPolicy: OperatorPolicyLayer | null = null;
+
+	private operatorPolicyDecider(): OperatorPolicyLayer {
+		this.operatorPolicy ??= this.deps.operatorPolicy ?? new OperatorPolicyDecider({
+			store: new DynamoPolicyHistoryStore(this.deps.client, this.deps.messagingTableName),
+			scope: { tenantId: this.job.tenantId, botId: this.job.botId, channelId: this.turn.channelId },
+			turnId: this.job.turnId,
+			now: () => this.deps.turns.clock.now(),
+			newEventIdentifier: () => this.deps.turns.ids.next(),
+		});
+		return this.operatorPolicy;
 	}
 
 	private toolGateDependencies(): ToolGateDependencies {
@@ -319,17 +393,20 @@ class TurnAttempt {
 	}
 
 	private parkDependencies(): ParkDependencies {
+		const computer = this.deps.computer;
+		if (computer === undefined) throw new Error("Computer handoff is unavailable for this execution profile.");
 		return {
 			turns: this.deps.turns,
 			messaging: this.deps.messaging,
 			turnRuns: this.deps.turnRuns,
 			turnProbes: this.deps.turnProbes,
-			computer: this.deps.computer,
+			computer,
 			faults: this.deps.faults,
 		};
 	}
 
 	private computerHandoff(): ComputerToolHandoff {
+		if (this.deps.computer === undefined) throw new Error("Computer handoff is unavailable for this execution profile.");
 		const { tenantId, turnId } = this.job;
 		return {
 			lookup: (call) => this.deps.computer.actions.getByCall(tenantId, turnId, call.callId),
@@ -399,7 +476,69 @@ class TurnAttempt {
 		return this.inputs.some((input) => input.settled === null);
 	}
 
+	private modelCallExpired(): boolean {
+		if (!this.inputs.some((input) => input.settled === null)) return false;
+		const waiting = this.modelWatch.snapshot(Date.now());
+		return !waiting.toolRunning && waiting.silentMilliseconds >= this.tuning.modelCallDeadlineMilliseconds;
+	}
+
+	private waitFields(): Record<string, string | number | boolean | null> {
+		const waiting = this.modelWatch.snapshot(Date.now());
+		return {
+			turn_id: this.job.turnId,
+			attempt: this.turn.attempt,
+			unsettled_inputs: this.inputs.filter((input) => input.settled === null).length,
+			model_request_outstanding: waiting.modelRequestOutstanding,
+			model_requests: waiting.modelRequests,
+			tool_running: waiting.toolRunning,
+			last_event: waiting.lastEventType,
+			silent_ms: waiting.silentMilliseconds,
+			made_progress: waiting.madeProgress,
+		};
+	}
+
+	private async logPiState(): Promise<void> {
+		try {
+			console.info(formatLogLine("pi_state", { turn_id: this.job.turnId, attempt: this.turn.attempt, ...(await describePiState(this.session!.harness, this.context)) }));
+		} catch (error) {
+			console.info(formatLogLine("pi_state_unreadable", { turn_id: this.job.turnId, error: error instanceof Error ? error.name : "unknown" }));
+		}
+	}
+
+	private async failExpiredModelCall(root: Conversation): Promise<TurnExecutionOutcome> {
+		await this.logPiState();
+		console.info(formatLogLine("model_call_deadline_exceeded", { ...this.waitFields(), deadline_ms: this.tuning.modelCallDeadlineMilliseconds }));
+		const withdrawn = delay(ABORT_WAIT_MILLISECONDS);
+		await Promise.race([root.abort(this.context).catch(() => undefined), withdrawn.promise]);
+		withdrawn.cancel();
+		await this.flushStreams();
+		this.writer.throwIfFailed();
+		const cost = recordTurnCost(this.finalizeInputs(this.session!, root), "failed").catch(() => undefined);
+		const costWait = delay(ABORT_WAIT_MILLISECONDS);
+		await Promise.race([cost, costWait.promise]);
+		costWait.cancel();
+		await failTurn(this.deps.turns, this.job.tenantId, this.job.turnId, this.attemptId, MODEL_CALL_DEADLINE_REASON);
+		return "failed";
+	}
+
+	private async fruitlessYieldsSoFar(): Promise<number> {
+		let count = 0;
+		for (const event of await this.deps.turns.store.listEvents(this.job.tenantId, this.job.turnId, 0)) {
+			if (event.kind === "attempt.relinquished") count += 1;
+			else if (["turn.token", "turn.thinking", "tool.call", "tool.result"].includes(event.kind)) count = 0;
+		}
+		return count;
+	}
+
 	private async yieldTurn(): Promise<TurnExecutionOutcome> {
+		const waiting = this.modelWatch.snapshot(Date.now());
+		const fields = { ...this.waitFields(), remaining_ms: this.deps.remainingMilliseconds?.() };
+		if (!waiting.madeProgress && (await this.fruitlessYieldsSoFar()) >= this.tuning.maximumFruitlessYields) {
+			console.info(formatLogLine("turn_yield_refused", { ...fields, maximum_fruitless_yields: this.tuning.maximumFruitlessYields }));
+			return this.fail(NO_PROGRESS_REASON);
+		}
+		console.info(formatLogLine("turn_yielded", fields));
+		await this.logPiState();
 		await this.flushStreams();
 		this.writer.throwIfFailed();
 		await recordTurnCost(this.finalizeInputs(this.session!, this.root!), "yielded");
@@ -414,6 +553,7 @@ class TurnAttempt {
 			await recordTurnCost(this.finalizeInputs(this.session, this.root), "failed");
 		}
 		await failTurn(this.deps.turns, this.job.tenantId, this.job.turnId, this.attemptId, reason);
+		await requestPendingErasureCompletion(this.deps, this.job.tenantId, this.turn.channelId);
 		return "failed";
 	}
 
@@ -458,8 +598,16 @@ class TurnAttempt {
 
 	private async cleanup(): Promise<void> {
 		if (this.renewTimer !== null) clearInterval(this.renewTimer);
-		await this.stream?.stop().catch(() => undefined);
-		await this.session?.close().catch(() => undefined);
+		const closing = delay(ABORT_WAIT_MILLISECONDS);
+		await Promise.race([
+			(async () => {
+				await this.stream?.stop().catch(() => undefined);
+				await this.session?.close().catch(() => undefined);
+			})(),
+			closing.promise,
+		]);
+		closing.cancel();
+		await this.operatorPolicy?.dispose?.();
 	}
 
 	private async guard(session: OwnerSession): Promise<void> {
@@ -538,18 +686,19 @@ class TurnAttempt {
 		for (const item of items) {
 			if (tracked.has(item.messageId)) continue;
 			const isPrompt = item.seq === this.turn.promptMessageSeq;
+			const body = item.bodyInRecord === true ? await recordBodyOf(this.deps.messaging, item) : item.body;
 			if (isPrompt || item.addressedToBotId === this.job.botId) {
 				const requestId = isPrompt ? `turn:${this.job.turnId}` : `msg:${item.messageId}`;
 				const submission = await root.submit(
 					isPrompt
-						? { type: "input", content: item.body, requestId }
-						: { type: "input", content: item.body, requestId, whenBusy: "steer" },
+						? { type: "input", content: body, requestId }
+						: { type: "input", content: body, requestId, whenBusy: "steer" },
 					this.context,
 				);
 				this.track(requestId, isPrompt, item, submission);
 				tracked.add(item.messageId);
 			} else if (this.inputs.every((input) => input.settled !== null)) {
-				await writeAttributedMessage(session.harness, { ...draftOf(item), body: item.body }, this.context);
+				await writeAttributedMessage(session.harness, { ...draftOf(item), body }, this.context);
 				await removeMailboxItem(this.mailbox, item);
 			}
 		}

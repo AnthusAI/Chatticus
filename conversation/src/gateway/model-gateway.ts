@@ -4,6 +4,7 @@ import type { Decimal } from "../budget/decimal.ts";
 import type { TurnControlStore } from "../domain/turns.ts";
 import type { GatewayObservationSink } from "../ledger/gateway-observation.ts";
 import type { ModelSpendReader } from "../ledger/model-spend.ts";
+import type { PolicyHistoryStore } from "../policy/dogwood/policy-history-store.ts";
 import { OPENAI_MODEL_PRICES } from "../ledger/vendor-prices.ts";
 import { errorNameOf } from "../observability/log-line.ts";
 import { verifySessionToken } from "./session-token.ts";
@@ -63,6 +64,10 @@ export type ModelGatewayDependencies = {
 	readonly modelSpend: ModelSpendReader;
 	/** The most an organization may spend on models in a calendar month; a call is refused once spend has reached it. */
 	readonly monthlyModelSpendCeilingUsd: Decimal;
+	/** Where the operator policy keeps the calls it has decided, which only the control plane writes. */
+	readonly policyHistory: PolicyHistoryStore;
+	/** A fresh identifier for each call the operator policy records. */
+	readonly newPolicyEventIdentifier: () => string;
 };
 
 type Usage = { inputTokens: number; cachedInputTokens: number; outputTokens: number; reasoningTokens: number };
@@ -313,6 +318,41 @@ function admittedBody(bodyText: string): AdmittedBody | RefusedBody {
 	return { text: JSON.stringify(body), model: body.model };
 }
 
+/** What a verified gateway token speaks for: the scope for logs and the turn it names. */
+export type GatewayAdmission = {
+	readonly scope: { readonly tenantId: string; readonly turnId: string; readonly ownerId: string };
+	readonly turn: NonNullable<Awaited<ReturnType<ModelGatewayDependencies["turns"]["getTurn"]>>>;
+};
+
+/**
+ * Check the bearer token of a request to a gateway route: it must be signed, unexpired and minted for the gateway, name the
+ * organization of the path, and name the owner that holds the claim on a running turn of the bot it names.
+ *
+ * @param c The request.
+ * @param deps The signing key, clock, turn store and log.
+ * @returns The scope and turn of the token, or the refusal response.
+ */
+export async function admitGatewayToken(c: Context, deps: ModelGatewayDependencies): Promise<GatewayAdmission | Response> {
+	const token = bearerTokenOf(c);
+	if (token === null) return refusal(c, deps, 401, "model gateway token required", "missing_header");
+	const verification = verifySessionToken(deps.signingKey, token, deps.clock.now(), "model-gateway");
+	if (!verification.valid) {
+		const reason = verification.reason === "signature" ? "tampered" : verification.reason === "audience" ? "wrong_audience" : verification.reason;
+		return refusal(c, deps, 401, "invalid model gateway token", reason);
+	}
+	const { claims } = verification;
+	const scope = { tenantId: claims.tenantId, turnId: claims.turnId, ownerId: claims.ownerId };
+	if (c.req.param("tenant_id") !== claims.tenantId) {
+		return refusal(c, deps, 403, "token is not valid for this organization", "organization_mismatch", scope);
+	}
+	const turn = await deps.turns.getTurn(claims.tenantId, claims.turnId);
+	const notRunning = (reason: string): Response => refusal(c, deps, 403, "token is not valid for a running turn", reason, scope);
+	if (turn === null || turn.botId !== claims.botId) return notRunning("wrong_turn");
+	if (turn.status !== "active") return notRunning("finished_turn");
+	if (turn.claimedBy !== claims.ownerId) return notRunning("wrong_owner");
+	return { scope, turn };
+}
+
 /**
  * POST /orgs/{tenant_id}/model-gateway/v1/responses: forward one OpenAI Responses request for a container's Pi session.
  *
@@ -337,23 +377,9 @@ function admittedBody(bodyText: string): AdmittedBody | RefusedBody {
  * @param deps The signing key, turn store, vendor and log.
  */
 export async function modelGatewayResponsesHandler(c: Context, deps: ModelGatewayDependencies): Promise<Response> {
-	const token = bearerTokenOf(c);
-	if (token === null) return refusal(c, deps, 401, "model gateway token required", "missing_header");
-	const verification = verifySessionToken(deps.signingKey, token, deps.clock.now(), "model-gateway");
-	if (!verification.valid) {
-		const reason = verification.reason === "signature" ? "tampered" : verification.reason === "audience" ? "wrong_audience" : verification.reason;
-		return refusal(c, deps, 401, "invalid model gateway token", reason);
-	}
-	const { claims } = verification;
-	const scope = { tenantId: claims.tenantId, turnId: claims.turnId, ownerId: claims.ownerId };
-	if (c.req.param("tenant_id") !== claims.tenantId) {
-		return refusal(c, deps, 403, "token is not valid for this organization", "organization_mismatch", scope);
-	}
-	const turn = await deps.turns.getTurn(claims.tenantId, claims.turnId);
-	const notRunning = (reason: string): Response => refusal(c, deps, 403, "token is not valid for a running turn", reason, scope);
-	if (turn === null || turn.botId !== claims.botId) return notRunning("wrong_turn");
-	if (turn.status !== "active") return notRunning("finished_turn");
-	if (turn.claimedBy !== claims.ownerId) return notRunning("wrong_owner");
+	const admission = await admitGatewayToken(c, deps);
+	if (admission instanceof Response) return admission;
+	const { scope } = admission;
 	const declaredLength = Number(c.req.header("Content-Length") ?? "0");
 	if (declaredLength > GATEWAY_MAXIMUM_BODY_BYTES) return refusal(c, deps, 413, "request body is too large", "body_too_large", scope);
 	const bodyText = await c.req.text();
@@ -366,7 +392,7 @@ export async function modelGatewayResponsesHandler(c: Context, deps: ModelGatewa
 
 	let monthToDateUsd: Decimal;
 	try {
-		monthToDateUsd = await deps.modelSpend.monthToDateUsd(claims.tenantId, deps.clock.now());
+		monthToDateUsd = await deps.modelSpend.monthToDateUsd(scope.tenantId, deps.clock.now());
 	} catch (error) {
 		deps.log({ event: "refused", reason: MODEL_SPEND_UNAVAILABLE_CODE, errorName: errorNameOf(error), ...scope });
 		return c.json(

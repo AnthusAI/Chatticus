@@ -1,0 +1,27 @@
+{
+  "id": "chatticus-c42a235f-d61c-473e-99d8-d149d652304e",
+  "title": "Policy for agent actions: Dogwood access and operator rules",
+  "description": "Design: /mnt/project-files/policy/openfga-dogwood-design.md. Tactus ask: AnthusAI/Tactus issue 135.\n\nRevised 2026-12-08: no OpenFGA and no relational database (Ryan). Dogwood answers both who may reach a resource (entities with parents loaded from DynamoDB) and whether this run may act now (history). Chatticus runs Pi on pi-durable, not Tactus, so Dogwood enters through @aws/dogwood-wasm in the Pi tool gate, using Tactus's action vocabulary so one operator policy also works when Tactus procedures run. Stories are in build order.",
+  "type": "epic",
+  "status": "open",
+  "priority": 1,
+  "assignee": null,
+  "creator": null,
+  "parent": null,
+  "labels": [
+    "policy"
+  ],
+  "dependencies": [],
+  "comments": [],
+  "created_at": "2026-12-08T16:46:14.612151Z",
+  "updated_at": "2026-12-08T17:19:33.968174Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-sonnet-5-5",
+    "name": "Chatticus"
+  }
+}

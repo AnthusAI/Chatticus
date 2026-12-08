@@ -1,5 +1,6 @@
 import { PrincipalHttpError, type Principal } from "../auth/principal.ts";
 import type { Channel } from "../domain/channels.ts";
+import { type ChannelAccessAction, decideChannelAccess } from "../policy/dogwood/access-policy.ts";
 import type { MessagingStore } from "../store/messaging-store.ts";
 
 /** Refuse a request that names an acting user other than the signed-in caller, whatever the caller's kind. */
@@ -17,14 +18,12 @@ export function assertMayReadUserRecords(principal: Principal, recordsOwnerUserI
 	throw new PrincipalHttpError(403, "only the user themselves or an organization owner may read this user's records");
 }
 
-/** Refuse a caller who does not take part in the channel as a human. */
-export function assertHumanParticipantOfChannel(principal: Principal, channel: Channel): void {
-	const takesPart = channel.participants.some(
-		(participant) => participant.kind === "human" && participant.actorId === principal.userId,
-	);
-	if (!takesPart) {
-		throw new PrincipalHttpError(403, "the signed-in user is not a participant of this channel");
-	}
+/** Refuse a caller the access policy does not allow to take an action on the channel. */
+export function assertAccessPolicyAllows(principal: Principal, channel: Channel, action: ChannelAccessAction): void {
+	const verdict = decideChannelAccess(principal, channel, action);
+	if (verdict.allowed) return;
+	if (verdict.unavailable) throw new PrincipalHttpError(503, "authorization is unavailable; try again");
+	throw new PrincipalHttpError(403, "the signed-in user is not a participant of this channel");
 }
 
 /**
@@ -41,5 +40,17 @@ export async function assertCallerParticipatesInChannel(
 	if (channel === null) {
 		return;
 	}
-	assertHumanParticipantOfChannel(principal, channel);
+	assertAccessPolicyAllows(principal, channel, "read_channel");
+}
+
+/** Refuse a person who is neither an organization owner nor a human participant of the channel to add someone to it. */
+export function assertMayAddChannelPerson(principal: Principal, channel: Channel): void {
+	assertAccessPolicyAllows(principal, channel, "add_channel_person");
+}
+
+/** Refuse anyone but an organization owner, or the person themselves leaving, to remove a person from a channel. */
+export function assertMayRemoveChannelPerson(principal: Principal, removedUserId: string): void {
+	if (principal.role !== "owner" && principal.userId !== removedUserId) {
+		throw new PrincipalHttpError(403, "only the person themselves or an organization owner may remove someone from a channel");
+	}
 }

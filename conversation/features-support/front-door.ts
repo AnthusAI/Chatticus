@@ -3,7 +3,7 @@ import type { IntegrationTestAuthConfig } from "../src/auth/integration-test.ts"
 import type { SignupMode } from "../src/domain/signup-mode.ts";
 import { createApp } from "../src/http/app.ts";
 import { DEFAULT_STREAM_TIMING } from "../src/http/stream.ts";
-import type { CommitObject } from "../src/storage/indexed-storage.ts";
+import { IndexedStorage, type CommitObject } from "../src/storage/indexed-storage.ts";
 import { MessageBodyCache } from "../src/pi/message-cache.ts";
 import { DynamoWriteGate } from "../src/migration/migration-state.ts";
 import { DynamoPolicyStore } from "../src/store/policy-store.ts";
@@ -25,6 +25,7 @@ import { probeQueueOf, runQueueOf, TURN_RUN_QUEUE } from "./turn-queues.ts";
 import { CognitoTestKeys } from "./test-jwt.ts";
 import { staticInvokeKeySource, type InvokeKeySource } from "../src/auth/invoke-key-source.ts";
 import { boardAuditSinkOf, boardProvisionerFor } from "./bot-board-support.ts";
+import { channelsSourceFor } from "./channels-support.ts";
 import type { ChatticusWorld } from "./world.ts";
 
 /** The environment name a scenario's front door runs as, and so the budget environment its spend pause reads. */
@@ -78,6 +79,15 @@ function messageDependencies(world: ChatticusWorld, piStorage: ScenarioPiStorage
 			conversationsTableName: piStorage.tableName,
 			bucket: piStorage.bucket,
 			commitCache: new MessageBodyCache<Promise<CommitObject>>(),
+			openExistingStorage: async (storageId: string) =>
+				world.memorySessionStorages.get(storageId) ??
+				IndexedStorage.openExisting({
+					client: listingClients.client,
+					s3: listingClients.s3,
+					tableName: piStorage.tableName,
+					bucket: piStorage.bucket,
+					storageId,
+				}),
 		},
 	};
 }
@@ -119,6 +129,7 @@ export async function wireFrontDoor(world: ChatticusWorld, options: FrontDoorOpt
 		computer: computerHandoffDependenciesFor(world),
 		boards: boardProvisionerFor(world),
 		boardAudit: boardAuditSinkOf(world),
+		channels: channelsSourceFor(world),
 		budgetRollups: world.store,
 		streamTiming: { ...DEFAULT_STREAM_TIMING, minimumPollMilliseconds: 5, maximumPollMilliseconds: 25 },
 		streamClock: world.streamClock,

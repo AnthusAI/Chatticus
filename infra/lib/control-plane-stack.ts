@@ -2,6 +2,8 @@ import { KanbusApi } from "@kanbus/cdk";
 import * as cdk from "aws-cdk-lib";
 import * as cloudwatch from "aws-cdk-lib/aws-cloudwatch";
 import * as dynamodb from "aws-cdk-lib/aws-dynamodb";
+import * as events from "aws-cdk-lib/aws-events";
+import * as eventsTargets from "aws-cdk-lib/aws-events-targets";
 import * as iam from "aws-cdk-lib/aws-iam";
 import * as lambda from "aws-cdk-lib/aws-lambda";
 import * as lambdaEventSources from "aws-cdk-lib/aws-lambda-event-sources";
@@ -21,8 +23,14 @@ import {
 } from "./alarms";
 import { readAlarmNotificationEmail } from "./budgets-config";
 import {
+  CHANNELS_EVENT_BUS_NAME,
   ChatticusCloudEnvironment,
   KANBUS_BOARD_ENVIRONMENTS,
+  ENVIRONMENT_HOSTNAMES,
+  MAIL_DOMAINS,
+  channelsCorrelatorSecretParameterName,
+  mailConfigurationSetName,
+  mailEnabled,
   integrationTestParameterPrefix,
   invokeKeySecretArnParameterName,
   modelGatewaySigningKeyParameterName,
@@ -41,7 +49,7 @@ import { GeneratedSecureString } from "./generated-secure-string";
 import { CHATTICUS_LOG_RETENTION } from "./log-retention";
 import { frontDoorSnapshotPolicyStatements } from "./owner-role-policy";
 
-const CREATE_REQUIRE_BANNER =
+export const CREATE_REQUIRE_BANNER =
   'import { createRequire as topLevelCreateRequire } from "module"; ' +
   "const require = topLevelCreateRequire(import.meta.url);";
 
@@ -52,6 +60,9 @@ const KANBUS_ARCHIVE_RETENTION_DAYS = 30;
 
 /** Length of the generated model gateway signing key; the token code requires at least 32. */
 export const MODEL_GATEWAY_SIGNING_KEY_LENGTH = 64;
+
+/** Length of the generated secret that keys the plus-tag hash of external channel mail; at least 32. */
+export const CHANNELS_CORRELATOR_SECRET_LENGTH = 64;
 
 /** Local secondary indexes of the Pi session table; mirrors PI_SESSION_TABLE_KEYS in conversation/src/storage/table-definition.ts. */
 export const CONVERSATIONS_TABLE_LOCAL_SECONDARY_INDEXES = [
@@ -123,6 +134,8 @@ export class ControlPlaneStack extends cdk.Stack {
   readonly turnRunsQueue: sqs.Queue;
   readonly turnProbesQueue: sqs.Queue;
   readonly computerStartJobsQueue: sqs.Queue;
+  /** Where a request to erase one message, or to finish the erasures that waited on a turn, is sent. */
+  readonly messageErasureQueue: sqs.Queue;
   /** The topic every alarm of this environment notifies. */
   readonly alarmTopic: sns.Topic;
   readonly frontDoorFunction: lambdaNodejs.NodejsFunction;
@@ -130,6 +143,9 @@ export class ControlPlaneStack extends cdk.Stack {
   readonly turnExecutorFunction: lambdaNodejs.NodejsFunction;
   readonly turnProbeFunction: lambdaNodejs.NodejsFunction;
   readonly computerStarterFunction: lambdaNodejs.NodejsFunction;
+  readonly messageErasureFunction: lambdaNodejs.NodejsFunction;
+  /** Where mail is enabled (development): keys the plus-tag hash. Read by the FrontDoor only. */
+  readonly channelsCorrelatorSecret?: GeneratedSecureString;
   /** Development only: signs the per-turn model gateway tokens. */
   readonly modelGatewaySigningKey?: GeneratedSecureString;
   /** Development only, and only once ChatticusComputers has the owner task: the assumable ceiling for one Pi session owner. */
@@ -199,6 +215,8 @@ export class ControlPlaneStack extends cdk.Stack {
     this.turnRunsQueue = turnRunsQueue;
     this.turnProbesQueue = turnProbesQueue;
     this.computerStartJobsQueue = computerStartJobsQueue;
+    const messageErasureQueue = queueWithDeadLetter("MessageErasureJobs", 300);
+    this.messageErasureQueue = messageErasureQueue;
 
     const openAiParameterName = openAiApiKeyParameterName(environmentName);
     const openAiParameter = ssm.StringParameter.fromSecureStringParameterAttributes(
@@ -227,6 +245,7 @@ export class ControlPlaneStack extends cdk.Stack {
       CHATTICUS_TURN_RUNS_QUEUE_URL: turnRunsQueue.queueUrl,
       CHATTICUS_TURN_PROBES_QUEUE_URL: turnProbesQueue.queueUrl,
       CHATTICUS_COMPUTER_STARTS_QUEUE_URL: computerStartJobsQueue.queueUrl,
+      CHATTICUS_MESSAGE_ERASURE_QUEUE_URL: messageErasureQueue.queueUrl,
     };
 
     const lambdasRoot = path.join(__dirname, "../../conversation/src/lambdas");
@@ -255,6 +274,7 @@ export class ControlPlaneStack extends cdk.Stack {
           sourceMap: true,
           banner: CREATE_REQUIRE_BANNER,
           externalModules: [],
+          nodeModules: ["@aws/dogwood-wasm"],
         },
       });
 
@@ -334,8 +354,6 @@ export class ControlPlaneStack extends cdk.Stack {
       }),
     );
     messagingTable.grantReadWriteData(frontDoorFunction);
-    conversationsTable.grantReadData(frontDoorFunction);
-    piSessionsBucket.grantRead(frontDoorFunction);
     turnRunsQueue.grantSendMessages(frontDoorFunction);
     turnProbesQueue.grantSendMessages(frontDoorFunction);
     computerStartJobsQueue.grantSendMessages(frontDoorFunction);
@@ -360,6 +378,7 @@ export class ControlPlaneStack extends cdk.Stack {
     turnRunsQueue.grantSendMessages(turnExecutorFunction);
     turnProbesQueue.grantSendMessages(turnExecutorFunction);
     computerStartJobsQueue.grantSendMessages(turnExecutorFunction);
+    messageErasureQueue.grantSendMessages(turnExecutorFunction);
     turnExecutorFunction.addEventSource(
       new lambdaEventSources.SqsEventSource(turnRunsQueue, { batchSize: 1 }),
     );
@@ -383,6 +402,54 @@ export class ControlPlaneStack extends cdk.Stack {
       new lambdaEventSources.SqsEventSource(turnProbesQueue, { batchSize: 1 }),
     );
     this.turnProbeFunction = turnProbeFunction;
+
+
+    const messageErasureFunction = nodeFunction(
+      "MessageErasure",
+      "message-erasure.ts",
+      512,
+      300,
+      "Erases a deleted message: tombstones its record row, empties mailboxes, drops the bot sessions that held its text, and sweeps what its answers left in turn events and computer actions.",
+      sharedEnvironment,
+    );
+    const onlyLeadingKeys = (...patterns: string[]) => ({ "ForAllValues:StringLike": { "dynamodb:LeadingKeys": patterns } });
+    const messagingStatement = (actions: string[], ...leadingKeys: string[]) =>
+      new iam.PolicyStatement({
+        actions: actions.map((action) => `dynamodb:${action}`),
+        resources: [messagingTable.tableArn],
+        conditions: onlyLeadingKeys(...leadingKeys),
+      });
+    messageErasureFunction.addToRolePolicy(messagingStatement(["GetItem", "Query", "UpdateItem", "DeleteItem"], "*#channel#*"));
+    messageErasureFunction.addToRolePolicy(messagingStatement(["DeleteItem"], "MB#*"));
+    messageErasureFunction.addToRolePolicy(messagingStatement(["GetItem", "Query", "PutItem", "DeleteItem"], "*#turn#*"));
+    messageErasureFunction.addToRolePolicy(messagingStatement(["Query", "PutItem", "DeleteItem"], "ERASURE#pending"));
+    messageErasureFunction.addToRolePolicy(messagingStatement(["UpdateItem"], "*#computer#actions"));
+    messageErasureFunction.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query", "dynamodb:BatchWriteItem"],
+        resources: [conversationsTable.tableArn, `${conversationsTable.tableArn}/index/*`],
+        conditions: onlyLeadingKeys("PI#*"),
+      }),
+    );
+    messageErasureFunction.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["s3:GetObject", "s3:DeleteObject", "s3:DeleteObjectVersion"],
+        resources: [piSessionsBucket.arnForObjects("conversations/*")],
+      }),
+    );
+    messageErasureFunction.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["s3:ListBucket", "s3:ListBucketVersions"],
+        resources: [piSessionsBucket.bucketArn],
+      }),
+    );
+    messageErasureFunction.addEventSource(new lambdaEventSources.SqsEventSource(messageErasureQueue, { batchSize: 1 }));
+    new events.Rule(this, "MessageErasureSweep", {
+      description: "Finishes the erasures that waited for a turn to end.",
+      schedule: events.Schedule.rate(cdk.Duration.minutes(1)),
+      targets: [new eventsTargets.LambdaFunction(messageErasureFunction)],
+    });
+    this.messageErasureFunction = messageErasureFunction;
 
     const computerStarterFunction = nodeFunction(
       "ComputerStarter",
@@ -433,6 +500,43 @@ export class ControlPlaneStack extends cdk.Stack {
         target.addEnvironment("CHATTICUS_KANBUS_API_URL", kanbusApi.serviceApiUrl!);
       }
       this.kanbusApi = kanbusApi;
+    }
+
+    if (mailEnabled(environmentName)) {
+      const channelsCorrelatorSecret = new GeneratedSecureString(this, "ChannelsCorrelatorSecretParameter", {
+        parameterName: channelsCorrelatorSecretParameterName(environmentName),
+        valueLength: CHANNELS_CORRELATOR_SECRET_LENGTH,
+        description:
+          "Keys the plus-tag hash that lets a mail reply find its thread when a mail client drops every header. Read by the FrontDoor only.",
+      });
+      frontDoorFunction.node.addDependency(channelsCorrelatorSecret);
+      frontDoorFunction.addToRolePolicy(
+        new iam.PolicyStatement({
+          actions: ["ssm:GetParameter"],
+          resources: [channelsCorrelatorSecret.parameterArn],
+        }),
+      );
+      frontDoorFunction.addEnvironment("CHATTICUS_CHANNELS_CORRELATOR_SECRET_PARAMETER_NAME", channelsCorrelatorSecret.parameterName);
+      frontDoorFunction.addEnvironment("CHATTICUS_CHANNELS_CONFIGURATION_SET_NAME", mailConfigurationSetName(environmentName));
+      frontDoorFunction.addEnvironment("CHATTICUS_CHANNELS_WEB_APP_BASE_URL", `https://${ENVIRONMENT_HOSTNAMES[environmentName].siteDomain}`);
+      for (const target of [frontDoorFunction, turnExecutorFunction]) {
+        target.addEnvironment("CHATTICUS_CHANNELS_MAIL_DOMAIN", MAIL_DOMAINS[environmentName]);
+        target.addEnvironment("CHATTICUS_CHANNELS_EVENT_BUS_NAME", CHANNELS_EVENT_BUS_NAME);
+        target.addEnvironment("CHATTICUS_CHANNELS_KILL_SWITCH", "released");
+      }
+      turnExecutorFunction.addToRolePolicy(
+        new iam.PolicyStatement({
+          actions: ["events:PutEvents"],
+          resources: [
+            cdk.Stack.of(this).formatArn({
+              service: "events",
+              resource: "event-bus",
+              resourceName: CHANNELS_EVENT_BUS_NAME,
+            }),
+          ],
+        }),
+      );
+      this.channelsCorrelatorSecret = channelsCorrelatorSecret;
     }
 
     if (isDevelopment) {
@@ -527,6 +631,7 @@ export class ControlPlaneStack extends cdk.Stack {
       ["TurnExecutor", "turnexecutor", turnExecutorFunction],
       ["TurnProbe", "turnprobe", turnProbeFunction],
       ["ComputerStarter", "computerstarter", computerStarterFunction],
+      ["MessageErasure", "messageerasure", messageErasureFunction],
       ...(this.ownerCredentialBrokerFunction
         ? ([["OwnerCredentialBroker", "ownercredentialbroker", this.ownerCredentialBrokerFunction]] as const)
         : []),
@@ -607,6 +712,7 @@ export class ControlPlaneStack extends cdk.Stack {
       ["TurnRuns", "turnruns", this.turnRunsQueue],
       ["TurnProbes", "turnprobes", this.turnProbesQueue],
       ["ComputerStartJobs", "computerstartjobs", this.computerStartJobsQueue],
+      ["MessageErasureJobs", "messageerasurejobs", this.messageErasureQueue],
     ];
     for (const [queueId, suffix, queue] of queues) {
       const deadLetterQueue = queue.deadLetterQueue?.queue;

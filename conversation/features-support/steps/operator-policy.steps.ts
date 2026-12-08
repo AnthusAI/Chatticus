@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import { Given, Then, When } from "@cucumber/cucumber";
+import { OperatorPolicyDecider, type OperatorPolicyVerdict } from "../../src/policy/dogwood/operator-policy-decider.ts";
+import { InMemoryPolicyHistoryStore } from "../../src/policy/dogwood/policy-history-store.ts";
+import { FakeClock } from "../clock.ts";
+import type { ChatticusWorld } from "../world.ts";
+
+type OperatorPolicyScenario = {
+	readonly store: InMemoryPolicyHistoryStore;
+	readonly clock: FakeClock;
+	decider: OperatorPolicyDecider;
+	eventCounter: number;
+	readonly verdicts: OperatorPolicyVerdict[];
+};
+
+const scenarios = new WeakMap<ChatticusWorld, OperatorPolicyScenario>();
+
+const newDecider = (store: InMemoryPolicyHistoryStore, clock: FakeClock, scenario: () => OperatorPolicyScenario): OperatorPolicyDecider =>
+	new OperatorPolicyDecider({
+		store,
+		scope: { tenantId: "anthus", botId: "ada", channelId: "general" },
+		turnId: "turn-1",
+		now: () => clock.now(),
+		newEventIdentifier: () => `event-${(scenario().eventCounter += 1)}`,
+	});
+
+const scenarioOf = (world: ChatticusWorld): OperatorPolicyScenario => {
+	const scenario = scenarios.get(world);
+	assert.ok(scenario, "The scenario has no operator policy conversation.");
+	return scenario;
+};
+
+const sendMessages = async (world: ChatticusWorld, count: number): Promise<void> => {
+	const scenario = scenarioOf(world);
+	for (let sent = 0; sent < count; sent += 1) {
+		scenario.clock.advanceSeconds(1);
+		scenario.verdicts.push(await scenario.decider.decide("send", { recipient: "alex@example.com", body: "hello" }));
+	}
+};
+
+Given("a conversation with an operator policy", function (this: ChatticusWorld) {
+	const store = new InMemoryPolicyHistoryStore();
+	const clock = new FakeClock();
+	const scenario: OperatorPolicyScenario = { store, clock, eventCounter: 0, verdicts: [], decider: null as never };
+	scenario.decider = newDecider(store, clock, () => scenario);
+	scenarios.set(this, scenario);
+});
+
+Given("the policy history cannot be written", function (this: ChatticusWorld) {
+	scenarioOf(this).store.failAppends = true;
+});
+
+Given("the bot has sent {int} messages within the hour", async function (this: ChatticusWorld, count: number) {
+	await sendMessages(this, count);
+});
+
+When("the bot sends {int} messages within the hour", async function (this: ChatticusWorld, count: number) {
+	await sendMessages(this, count);
+});
+
+When("the bot sends {int} more message", async function (this: ChatticusWorld, count: number) {
+	await sendMessages(this, count);
+});
+
+When("another owner takes the conversation over", async function (this: ChatticusWorld) {
+	const scenario = scenarioOf(this);
+	await scenario.decider.dispose();
+	scenario.decider = newDecider(scenario.store, scenario.clock, () => scenario);
+});
+
+When("{int} hours pass", function (this: ChatticusWorld, hours: number) {
+	scenarioOf(this).clock.advanceSeconds(hours * 3600);
+});
+
+When("the bot calls the tool {string}", async function (this: ChatticusWorld, toolName: string) {
+	const scenario = scenarioOf(this);
+	scenario.clock.advanceSeconds(1);
+	scenario.verdicts.push(await scenario.decider.decide(toolName, {}));
+});
+
+When("the bot calls the tool {string} for the file {string}", async function (this: ChatticusWorld, toolName: string, path: string) {
+	const scenario = scenarioOf(this);
+	scenario.clock.advanceSeconds(1);
+	scenario.verdicts.push(await scenario.decider.decide(toolName, { path }));
+});
+
+Then("every send is allowed", function (this: ChatticusWorld) {
+	for (const verdict of scenarioOf(this).verdicts) assert.equal(verdict.allowed, true);
+});
+
+Then("the {int}th send is denied by the rule {string}", function (this: ChatticusWorld, position: number, ruleIdentifier: string) {
+	const verdict = scenarioOf(this).verdicts[position - 1];
+	assert.ok(verdict && !verdict.allowed, `Send ${position} was not denied.`);
+	assert.deepEqual(verdict.ruleIdentifiers, [ruleIdentifier]);
+});
+
+Then("the last send is denied by the rule {string}", function (this: ChatticusWorld, ruleIdentifier: string) {
+	const verdict = scenarioOf(this).verdicts.at(-1);
+	assert.ok(verdict && !verdict.allowed, "The last send was not denied.");
+	assert.deepEqual(verdict.ruleIdentifiers, [ruleIdentifier]);
+});
+
+Then("the last send is allowed", function (this: ChatticusWorld) {
+	assert.equal(scenarioOf(this).verdicts.at(-1)?.allowed, true);
+});
+
+Then("the denial reads {string}", function (this: ChatticusWorld, text: string) {
+	const verdict = scenarioOf(this).verdicts.find((candidate) => !candidate.allowed);
+	assert.ok(verdict && !verdict.allowed);
+	assert.ok(verdict.reason.startsWith(text), verdict.reason);
+});
+
+Then("the call is denied", function (this: ChatticusWorld) {
+	assert.equal(scenarioOf(this).verdicts.at(-1)?.allowed, false);
+});

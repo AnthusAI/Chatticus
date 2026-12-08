@@ -5,15 +5,18 @@ import type { Extension } from "@earendil-works/pi-durable";
 import type { Models } from "@earendil-works/pi-ai/models";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { BotBoardService } from "../board/bot-board-service.ts";
+import type { ReplyDeliveryRecorder } from "../channels/delivery.ts";
 import type { TurnCostOwnerKind } from "../ledger/turn-cost.ts";
 import type { VendorLedgerDependencies } from "../ledger/vendor-ledger.ts";
 import type { MessagingStore } from "../store/messaging-store.ts";
 import type { TurnDependencies } from "../domain/turns.ts";
 import type { TurnProbeQueue, TurnRunQueue, TurnRunVisibility } from "../domain/turn-admission.ts";
 import type { ComputerToolHandoff } from "../pi/computer-tools.ts";
-import type { OwnerSessionDependencies } from "../pi/session.ts";
+import type { OwnerSessionDependencies, OwnerSessionFactory } from "../pi/session.ts";
 import type { ComputerHandoffDependencies } from "./park.ts";
 import type { FaultPlan } from "./fault-plan.ts";
+import type { OperatorPolicyLayer } from "../pi/gate.ts";
+import type { ErasureQueue } from "./sqs-queues.ts";
 
 /** The queue message that asks an executor to run a turn. */
 export type TurnExecutionJob = {
@@ -50,6 +53,17 @@ export type ExecutorTuning = {
 	readonly tokenFlushMilliseconds: number;
 	/** Remaining function milliseconds under which an owner hands its turn on. */
 	readonly yieldBelowMilliseconds: number;
+	/**
+	 * Milliseconds an unanswered model request may stay silent, with no Pi event of any kind and no tool running, before
+	 * the turn is failed with a readable reason. The function window bounds it in practice; this makes it end the turn
+	 * instead of ending the function.
+	 */
+	readonly modelCallDeadlineMilliseconds: number;
+	/**
+	 * Consecutive hand-offs of a turn whose attempts produced no output at all that are allowed; the next one fails the
+	 * turn, because a turn that hands on without ever progressing is not going to.
+	 */
+	readonly maximumFruitlessYields: number;
 	/** Pi's retry policy for a failed model call. */
 	readonly retry: { readonly maxRetries: number; readonly baseDelayMilliseconds: number };
 	/** How much of the newest conversation compaction keeps whole; Pi summarizes what is older than this. */
@@ -74,10 +88,19 @@ export type ExecutorDeps = {
 	readonly conversationsTableName: string;
 	readonly piSessionsBucket: string;
 	readonly models: Models;
+	/** Replaces the normal fenced DynamoDB owner session when an environment supplies its own session backend. */
+	readonly sessionFactory?: OwnerSessionFactory;
+	/** Runs only the shared conversation tools and prompt, without computer, task or board capabilities. */
+	readonly executionProfile?: "chatticus" | "computerless";
 	readonly model: TurnModel;
 	readonly ledger: VendorLedgerDependencies;
 	/** Which kind of owner this is; the turn index names the owner kind that last recorded a turn's cost. */
 	readonly ownerKind: TurnCostOwnerKind;
+	/**
+	 * Where the operator policy is decided. Absent, the owner decides in process from the conversation's history, which only
+	 * the control plane may do. A container owner supplies a layer that asks the host, because it must not hold the policy or the history.
+	 */
+	readonly operatorPolicy?: OperatorPolicyLayer;
 	/** Recorded as `claimed_by` on the turn. */
 	readonly workerLabel?: string;
 	readonly tuning?: Partial<ExecutorTuning>;
@@ -92,6 +115,10 @@ export type ExecutorDeps = {
 	readonly remainingMilliseconds?: () => number;
 	/** The bot boards service. Absent where the board capability is not rolled out, and then no board tool is offered. */
 	readonly boards?: BotBoardService;
+	/** Records the replies owed to external transports. Absent where external channels are not rolled out, and then no turn records a delivery. */
+	readonly channelDelivery?: ReplyDeliveryRecorder;
+	/** Asked when a turn ends to finish the erasures that waited for it. Absent where the owner cannot send to the erasure queue; the erasure function's own sweep covers those. */
+	readonly erasureQueue?: ErasureQueue;
 	/** The computer handoff: actions, start jobs and the spend ceiling pause. */
 	readonly computer: ComputerHandoffDependencies;
 	/**

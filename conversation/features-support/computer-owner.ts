@@ -57,11 +57,14 @@ export function restoreOwnerEnvironment(world: ChatticusWorld): void {
 /** The secret value a scenario gives an environment variable of the owner process. */
 export const secretValueOf = (name: string): string => `secret-of-${name.toLowerCase()}-9f3a1c`;
 
+/** A container owner never decides policy itself; scenarios that are not about policy stand in a host that allows every call. */
+const HOST_ALLOWS_EVERY_CALL = { decide: async () => ({ allowed: true as const }) };
+
 /** The executor's dependencies for a computer owner: the scenario's stores and model, with no queue pieces and no time limit. */
 export async function computerOwnerDepsFor(world: ChatticusWorld, renewalGate?: Promise<void>): Promise<ExecutorDeps> {
 	const shared = await executorDepsFor(world, modelScenarioOf(world), renewalGate === undefined ? {} : { renewalGate });
-	const { remainingMilliseconds: _lambdaOnly, ...rest } = shared;
-	const owner = { ...rest, ownerKind: "computer" as const, turnRuns: NO_OP_TURN_RUNS, turnProbes: NO_OP_TURN_PROBES, runVisibility: NO_OP_RUN_VISIBILITY };
+	const { remainingMilliseconds: _lambdaOnly, erasureQueue: _noErasureQueue, ...rest } = shared;
+	const owner = { ...rest, ownerKind: "computer" as const, operatorPolicy: HOST_ALLOWS_EVERY_CALL, turnRuns: NO_OP_TURN_RUNS, turnProbes: NO_OP_TURN_PROBES, runVisibility: NO_OP_RUN_VISIBILITY };
 	return isRecordingOwnerRequests(world) ? withRecordedOwnerRequests(world, owner, renewalGate) : owner;
 }
 

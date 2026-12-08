@@ -9,6 +9,25 @@ import type { LiveFileOperation, LiveFileOperationStatus } from "./codecs/live-f
 import type { Channel, ChannelMessageRecord } from "../domain/channels.ts";
 import type { Identity, Organization, Membership, Invitation, OrganizationStatus } from "../domain/organizations.ts";
 
+export type PostIdempotencyReservation = {
+	ownerId: string;
+	messageId: string;
+	createdAt: Date;
+	leaseExpiresAt: Date;
+	seq: number | null;
+	reservedTurnId: string | null;
+	startedEventId: string | null;
+	admission: { turnId: string; kind: "started" | "steered" } | null;
+};
+
+export type PostIdempotencyCandidate = Omit<PostIdempotencyReservation, "seq" | "admission">;
+
+export type PostIdempotencyReservationResult =
+	| { state: "owner"; reservation: PostIdempotencyReservation }
+	| { state: "busy" }
+	| { state: "conflict" }
+	| { state: "completed"; result: { message: ChannelMessageRecord; turnId: string | null } };
+
 /** MessagingStore provides storage operations for organizations, identities, and memberships. */
 export interface MessagingStore {
 	getIdentityByEmail(email: string): Promise<Identity | null>;
@@ -57,6 +76,8 @@ export interface MessagingStore {
 	putChannelIfAbsent(channel: Channel): Promise<Channel>;
 	getChannel(tenantId: string, channelId: string): Promise<Channel | null>;
 	listChannels(tenantId: string, userId: string): Promise<Channel[]>;
+	/** Stop listing a channel for one user; the channel record itself is unchanged. */
+	deleteChannelUserIndex(tenantId: string, channelId: string, userId: string): Promise<void>;
 	/** The tenant that owns a channel identifier, or null when no tenant does. */
 	resolveChannelTenant(channelId: string): Promise<string | null>;
 	getChannelIdempotency(tenantId: string, idempotencyKey: string): Promise<Channel | null>;
@@ -66,17 +87,31 @@ export interface MessagingStore {
 		tenantId: string,
 		idempotencyKey: string,
 	): Promise<{ message: ChannelMessageRecord; turnId: string | null } | null>;
-	/** Remember the message and turn one post created, so a retry with the same key replays them. */
-	putPostIdempotency(
+	/** Atomically claim or inspect one durable message admission reservation. */
+	reservePostIdempotency(
 		tenantId: string,
 		idempotencyKey: string,
+		fingerprint: string,
+		candidate: PostIdempotencyCandidate,
+		now: Date,
+	): Promise<PostIdempotencyReservationResult>;
+	/** Persist the sequence once so a reclaimed reservation can repeat downstream writes idempotently. */
+	setPostIdempotencySequence(tenantId: string, idempotencyKey: string, ownerId: string, seq: number, now: Date): Promise<number | null>;
+	/** Store the finished result under the reservation owner fence. */
+	completePostIdempotency(
+		tenantId: string,
+		idempotencyKey: string,
+		ownerId: string,
 		message: ChannelMessageRecord,
 		turnId: string | null,
-	): Promise<void>;
-	/** Committed messages of one channel with a sequence greater than afterSeq. */
+		now: Date,
+	): Promise<boolean>;
+	/** The channel record: committed messages of one channel with a sequence greater than afterSeq, tombstones included. */
 	listMessages(tenantId: string, channelId: string, afterSeq: number): Promise<ChannelMessageRecord[]>;
-	/** Persist one committed channel message. */
+	/** Persist one committed channel message; writing the same message again is a no-op, and a different message at a taken sequence throws. */
 	putMessage(message: ChannelMessageRecord): Promise<void>;
+	/** Turn one committed message into a tombstone: its body, activity and origin are removed and `deletedAt` is set. Returns false when the sequence holds no message. */
+	tombstoneMessage(tenantId: string, channelId: string, seq: number, deletedAt: Date): Promise<boolean>;
 	putWorker(worker: Worker): Promise<void>;
 	getWorker(tenantId: string, workerId: string): Promise<Worker | null>;
 	listWorkers(tenantId: string): Promise<Worker[]>;

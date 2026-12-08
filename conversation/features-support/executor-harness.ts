@@ -7,15 +7,18 @@ import type { VendorLedgerDependencies } from "../src/ledger/vendor-ledger.ts";
 import { defaultVendorPriceBook } from "../src/ledger/vendor-prices.ts";
 import type { TurnControlStore, TurnDependencies } from "../src/domain/turns.ts";
 import type { TurnRunJob } from "../src/domain/turn-admission.ts";
-import { executeTurn } from "../src/turn/executor.ts";
+import { consumeRunJob, executeTurn } from "../src/turn/executor.ts";
 import type { ExecutorDeps, ExecutorTuning, TurnExecutionOutcome } from "../src/turn/types.ts";
+import { memoryOwnerSessionFactory as createMemoryOwnerSessionFactory } from "./memory-owner-session.ts";
 import { ScriptedProvider, type ScriptedHold } from "./fakes/scripted-provider.ts";
 import { computerHandoffDependenciesFor } from "./computer-support.ts";
 import { TURN_RUN_QUEUE } from "./front-door.ts";
 import { probeQueueOf, runQueueOf, runVisibilityOf } from "./turn-queues.ts";
+import { erasureQueueOf } from "./erasure-queue.ts";
 import { ensurePiStorage } from "./pi-storage.ts";
 import type { TurnWatcher } from "./turn-watcher.ts";
 import { executorBoardServiceFor } from "./bot-board-support.ts";
+import { channelDeliveryFor } from "./channels-support.ts";
 import type { ChatticusWorld } from "./world.ts";
 
 /** What a bot answers with when a scenario did not script its answer; the number tells the answers of one scenario apart. */
@@ -45,6 +48,8 @@ export type ModelScenario = {
 	openRenewals?: () => void;
 	/** Milliseconds the function is said to have left; unlimited until a step sets it. */
 	functionMillisecondsLeft?: number;
+	/** Timing knobs a scenario step set for every execution it starts. */
+	tuningOverrides?: Partial<ExecutorTuning>;
 	/** The execution that was superseded by a newer attempt. */
 	firstAttempt?: Promise<TurnExecutionOutcome>;
 };
@@ -175,6 +180,10 @@ export type ExecutorOptions = {
 	tuning?: Partial<ExecutorTuning>;
 	/** Run only the queued job of this turn, when the bot has queued jobs for several turns. */
 	turnId?: string;
+	/** Use Pi's in-memory session backend and the worker's computerless extension profile. */
+	computerlessMemorySession?: boolean;
+	/** Run through the production queue consumer and acknowledge after the turn settles. */
+	throughRunConsumer?: boolean;
 };
 
 /** The executor's dependencies over the scenario's tables, clock, identifiers and scripted model. */
@@ -195,15 +204,22 @@ export async function executorDepsFor(
 		conversationsTableName: piStorage.tableName,
 		piSessionsBucket: piStorage.bucket,
 		models,
+		...(options.computerlessMemorySession
+			? { executionProfile: "computerless" as const, sessionFactory: createMemoryOwnerSessionFactory((session, storageId) => {
+						world.memorySessionStorages.set(storageId, session.storage);
+					}) }
+			: {}),
 		model: { provider: "openai", modelId: scenario.scripted.modelId, thinkingLevel: "minimal" },
 		ledger: ledgerDependenciesFor(world),
 		ownerKind: "lambda",
-		tuning: { ...TEST_TUNING, ...options.tuning },
+		tuning: { ...TEST_TUNING, ...scenario.tuningOverrides, ...options.tuning },
 		turnRuns: runQueueOf(world),
 		turnProbes: probeQueueOf(world),
+		erasureQueue: erasureQueueOf(world),
 		runVisibility: runVisibilityOf(world),
 		computer: computerHandoffDependenciesFor(world),
 		...(executorBoardServiceFor(world) === undefined ? {} : { boards: executorBoardServiceFor(world)! }),
+		...(channelDeliveryFor(world) === undefined ? {} : { channelDelivery: channelDeliveryFor(world)! }),
 		remainingMilliseconds: options.remainingMilliseconds ?? (() => scenario.functionMillisecondsLeft ?? Number.MAX_SAFE_INTEGER),
 		faults: world.faultPlan,
 	};
@@ -233,7 +249,12 @@ export function startBotTurn(
 		scenario.scripted.reply(defaultScriptedAnswer(scenario.scripted.callCount + 1));
 	}
 	const run = executorDepsFor(world, scenario, options)
-		.then((deps) => executeTurn({ tenantId: job.tenantId, turnId: job.turnId, botId: job.botId }, deps))
+		.then((deps) => {
+			const turnJob = { tenantId: job.tenantId, turnId: job.turnId, botId: job.botId };
+			return options.throughRunConsumer
+				? consumeRunJob(turnJob, deps, async () => undefined)
+				: executeTurn(turnJob, deps);
+		})
 		.then((outcome) => {
 			scenario.outcomes.push(outcome);
 			return outcome;

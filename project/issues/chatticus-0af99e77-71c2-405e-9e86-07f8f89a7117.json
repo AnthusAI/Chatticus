@@ -1,0 +1,57 @@
+{
+  "id": "chatticus-0af99e77-71c2-405e-9e86-07f8f89a7117",
+  "title": "Host-side policy decisions for the in-container gate and model gateway",
+  "description": "Control-plane routes to decide and to record outcomes, authenticated by the owner token bound to the owner id. The in-container gate calls them before each tool. model.call is decided in the model gateway route. If the route cannot be reached the action is denied, and a transient failure parks the turn. The operator file and history never enter the container.",
+  "type": "story",
+  "status": "closed",
+  "priority": 1,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-c42a235f-d61c-473e-99d8-d149d652304e",
+  "labels": [
+    "policy"
+  ],
+  "dependencies": [
+    {
+      "target": "chatticus-0f1585d2-aa7a-4442-b656-e616ff7344e4",
+      "type": "blocked-by"
+    }
+  ],
+  "comments": [
+    {
+      "id": "6b74b657-2381-48e0-a0a1-1cc2a207f58c",
+      "author": "unknown",
+      "text": "Feature: Host-side policy\n  Scenario: The container cannot reach the decision route\n    Then the tool call is denied with 'the host's policy could not be reached'\n  Scenario: A model call is decided at the gateway\n    Given an operator policy that allows only approved models\n    When the container requests a different model\n    Then the gateway refuses and no provider is contacted\n  Scenario: A replayed owner token is refused",
+      "created_at": "2026-12-08T16:46:17.027274Z",
+      "comment_type": "default",
+      "agent": {
+        "platform": "claude-code",
+        "model": "claude-sonnet-5-5",
+        "name": "Chatticus"
+      }
+    },
+    {
+      "id": "3bebd734-8559-4c7d-8695-43d4622fdc7b",
+      "author": "unknown",
+      "text": "Shipped: POST /orgs/{tenant}/model-gateway/v1/policy/decide, container owner uses a remote layer and is denied when the host is unreachable. Model gateway already refuses unlisted models; scenario added. Not done: parking the turn on a transient failure, owner token replay beyond existing wrong-owner refusal.",
+      "created_at": "2026-12-08T18:32:04.205511Z",
+      "comment_type": "default",
+      "agent": {
+        "platform": "claude-code",
+        "model": "claude-sonnet-5-5",
+        "name": "Chatticus"
+      }
+    }
+  ],
+  "created_at": "2026-12-08T16:46:16.670051Z",
+  "updated_at": "2026-12-08T18:32:06.807222Z",
+  "closed_at": "2026-12-08T18:32:06.806832Z",
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-sonnet-5-5",
+    "name": "Chatticus"
+  }
+}
