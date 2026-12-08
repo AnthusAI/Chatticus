@@ -1,3 +1,30 @@
+## [0.53.0](https://github.com/AnthusAI/Chatticus/compare/v0.52.0...v0.53.0) (2026-12-08)
+
+### Features
+
+* export hosted conversation server core ([36ce4ce](https://github.com/AnthusAI/Chatticus/commit/36ce4ce03cffaa119e719c51ba0811993a523a3d))
+* export Papyrus hosted chat runtime ([db862e3](https://github.com/AnthusAI/Chatticus/commit/db862e386119f97922cf303fd00ef0505d86a08a))
+* export reusable chat client and React surface ([f94ece3](https://github.com/AnthusAI/Chatticus/commit/f94ece3f132a9b3b563f42c35dc8c74921de68de))
+* expose computerless shared chat worker ([6d69520](https://github.com/AnthusAI/Chatticus/commit/6d69520e0665640553d54dd423d4e391f63db36a))
+* expose hosted private conversation composition ([6e9a4e9](https://github.com/AnthusAI/Chatticus/commit/6e9a4e99c9420fb65a3f56e7042f6b1a712a4e02))
+* log Pi events and the harness's live task and submission state when a turn stalls ([34c00de](https://github.com/AnthusAI/Chatticus/commit/34c00de79858975f72c8d75b215e6a4d70e1595f))
+* mail ingress infrastructure in CDK, development only (M1.7) ([#643](https://github.com/AnthusAI/Chatticus/issues/643)) ([1a93ab7](https://github.com/AnthusAI/Chatticus/commit/1a93ab73a696a49440bb4f1cc27b3ad0d4e6a13e))
+* members CLI sets the mail handle, binds email channels and links identities ([769a335](https://github.com/AnthusAI/Chatticus/commit/769a335f12b4612a79792758d95512a21748ce8f))
+* share idempotent message admission client ([4df840c](https://github.com/AnthusAI/Chatticus/commit/4df840c612e21a4eb420f1b64112e48098c55c57))
+
+### Bug Fixes
+
+* a model error while a steering message is queued fails the turn with the error instead of waiting ([657ddcd](https://github.com/AnthusAI/Chatticus/commit/657ddcd5337cc148a7860a793b77e7e4e2c65c96))
+* end a turn whose model request goes silent and log what a yielding attempt waited on ([f749b3f](https://github.com/AnthusAI/Chatticus/commit/f749b3f7900c218873f495ab3aa6c464523cc0e3))
+* fence idempotent turn admission recovery ([4633ac8](https://github.com/AnthusAI/Chatticus/commit/4633ac88ac6ef9bc1ef7a80760ef8a3de45ccc87))
+* harden inbound email parsing: ambiguous From forms, quoted attribute text, bidi attachment names, index after admission (chatticus-db3ce1) ([#647](https://github.com/AnthusAI/Chatticus/issues/647)) ([2595dd4](https://github.com/AnthusAI/Chatticus/commit/2595dd428a1cfbd6147e3929e46850d2edc5a910))
+* mail workflow deploys the ingress stack before waiting for the exports the mail stack imports ([f9d6c54](https://github.com/AnthusAI/Chatticus/commit/f9d6c548956481a296a4514401b0e42cf7cc5433))
+* package compiled hosted chat runtime exports ([77690cc](https://github.com/AnthusAI/Chatticus/commit/77690cc80b83a37a532e954a60ed76ae48b7bfa1))
+* reconcile uncertain turn admission and recovery ([2d669be](https://github.com/AnthusAI/Chatticus/commit/2d669be2d4da04ea0b96181d95c3f198e56cf474))
+* scope embedded message idempotency ([44e9e0d](https://github.com/AnthusAI/Chatticus/commit/44e9e0db74f147ba86bd71252e9a2ac1fe98db98))
+* secure turn reads and recover message reservations ([a396239](https://github.com/AnthusAI/Chatticus/commit/a396239d48c4daba7f9ad6f972cee3947040a4d9))
+* SES receipt rule matches organization subdomains ([089f917](https://github.com/AnthusAI/Chatticus/commit/089f91792497bc3502417361f9ceb35b1f5548e8))
+
 ## [0.52.0](https://github.com/AnthusAI/Chatticus/compare/v0.51.0...v0.52.0) (2026-10-24)
 
 ### Features
