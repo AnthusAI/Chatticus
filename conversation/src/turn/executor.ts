@@ -39,6 +39,7 @@ import { storageIdFor } from "../storage/storage-support.ts";
 import type { Bot } from "../store/codecs/bot.ts";
 import type { Channel } from "../domain/channels.ts";
 import { classifyModelFailure, summarizeProviderFailure } from "./classify-errors.ts";
+import { recordTurnCompletedMetric, recordTurnFailedMetric } from "./turn-outcome-metric.ts";
 import { formatLogLine } from "../observability/log-line.ts";
 import { DEFAULT_TOKEN_FLUSH_BYTES, DEFAULT_TOKEN_FLUSH_MILLISECONDS, TokenCoalescer } from "./coalescer.ts";
 import { AgentEventDelivery, createAgentEventListener, TurnEventWriter, writeToolCallOnce } from "./event-stream.ts";
@@ -355,6 +356,7 @@ class TurnAttempt {
 		await recordTurnCost(inputs, "completed", reply.messageSeq);
 		this.deps.faults?.maybeCrash("completion_append", "after");
 		await completeTurn(this.deps.turns, this.job.tenantId, this.job.turnId, this.attemptId, reply.messageSeq, completedEventBody(reply.body));
+		recordTurnCompletedMetric(this.job.turnId);
 		await requestPendingErasureCompletion(this.deps, this.job.tenantId, this.turn.channelId);
 		return "done";
 	}
@@ -526,6 +528,7 @@ class TurnAttempt {
 		await Promise.race([cost, costWait.promise]);
 		costWait.cancel();
 		await failTurn(this.deps.turns, this.job.tenantId, this.job.turnId, this.attemptId, MODEL_CALL_DEADLINE_REASON);
+		recordTurnFailedMetric(this.job.turnId, MODEL_CALL_DEADLINE_REASON);
 		return "failed";
 	}
 
@@ -561,6 +564,7 @@ class TurnAttempt {
 			await recordTurnCost(this.finalizeInputs(this.session, this.root), "failed");
 		}
 		await failTurn(this.deps.turns, this.job.tenantId, this.job.turnId, this.attemptId, reason);
+		recordTurnFailedMetric(this.job.turnId, reason);
 		await requestPendingErasureCompletion(this.deps, this.job.tenantId, this.turn.channelId);
 		return "failed";
 	}

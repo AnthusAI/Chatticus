@@ -6,6 +6,7 @@ import { ControlPlaneStack } from "../lib/control-plane-stack";
 import {
   CHATTICUS_CLOUD_ENVIRONMENTS,
   ChatticusCloudEnvironment,
+  openAiApiKeyParameterName,
   THIN_TURN_STACK_IDS,
 } from "../lib/environments";
 import { ThinTurnStack } from "../lib/thin-turn-stack";
@@ -40,6 +41,10 @@ function alarmsOf(template: Template): Record<string, Record<string, any>> {
   return byName;
 }
 
+const OPENAI_PARAMETER_NAME = Object.fromEntries(
+  CHATTICUS_CLOUD_ENVIRONMENTS.map((name) => [name, openAiApiKeyParameterName(name)]),
+);
+
 const CONTROL_PLANE_ALARM_SUFFIXES = [
   "frontdoor-errors",
   "turnexecutor-errors",
@@ -53,7 +58,14 @@ const CONTROL_PLANE_ALARM_SUFFIXES = [
   "turnruns-oldest-message-age",
   "conversations-table-throttles",
   "messaging-table-throttles",
+  "modelkeyprobe-errors",
+  "turns-failed-share",
+  "provider-authentication-failures",
+  "operator-policy-unavailable",
+  "model-key-probe-failing",
 ];
+
+const ALARMS_THAT_TREAT_MISSING_DATA_AS_BREACHING = ["model-key-probe-failing"];
 
 describe("production alarms", () => {
   for (const environmentName of CHATTICUS_CLOUD_ENVIRONMENTS) {
@@ -77,7 +89,12 @@ describe("production alarms", () => {
         for (const [name, alarm] of Object.entries(alarms)) {
           assert.equal(alarm.AlarmActions.length, 1, `${name} has one alarm action`);
           assert.ok(alarm.AlarmActions[0].Ref, `${name} targets the topic of its own stack`);
-          assert.equal(alarm.TreatMissingData, "notBreaching", `${name} treats missing data as healthy`);
+          const silenceIsAFailure = ALARMS_THAT_TREAT_MISSING_DATA_AS_BREACHING.some((suffix) => name.endsWith(suffix));
+          assert.equal(
+            alarm.TreatMissingData,
+            silenceIsAFailure ? "breaching" : "notBreaching",
+            `${name} treats missing data as ${silenceIsAFailure ? "a failure" : "healthy"}`,
+          );
           assert.ok(
             String(alarm.AlarmDescription).includes("Look at"),
             `${name} says what to look at`,
@@ -113,6 +130,58 @@ describe("production alarms", () => {
           MetricName: "ApproximateAgeOfOldestMessage",
           Threshold: 900,
         });
+      });
+
+      it("alarms on provider authentication failures within five minutes", () => {
+        controlPlane.hasResourceProperties("AWS::CloudWatch::Alarm", {
+          AlarmName: `chatticus-${environmentName}-provider-authentication-failures`,
+          Namespace: `Chatticus/${environmentName}`,
+          MetricName: "TurnsFailed",
+          Dimensions: [{ Name: "FailureClass", Value: "provider_authentication" }],
+          Period: 300,
+          Threshold: 1,
+          ComparisonOperator: "GreaterThanOrEqualToThreshold",
+        });
+      });
+
+      it("alarms when more than half of finished turns fail and at least three did", () => {
+        const alarm = alarms[`chatticus-${environmentName}-turns-failed-share`]!;
+        assert.equal(alarm.Threshold, 0.5);
+        const expression = alarm.Metrics.find((metric: any) => metric.Expression)?.Expression as string;
+        assert.match(expression, />= 3/);
+        const sources = alarm.Metrics.filter((metric: any) => metric.MetricStat).map((metric: any) => metric.MetricStat);
+        assert.deepEqual(sources.map((source: any) => source.Metric.MetricName).sort(), ["TurnsCompleted", "TurnsFailed"]);
+        assert.ok(sources.every((source: any) => source.Period === 900 && source.Metric.Namespace === `Chatticus/${environmentName}`));
+      });
+
+      it("alarms when the operator policy could not decide five times in five minutes", () => {
+        controlPlane.hasResourceProperties("AWS::CloudWatch::Alarm", {
+          AlarmName: `chatticus-${environmentName}-operator-policy-unavailable`,
+          MetricName: "OperatorPolicyUnavailable",
+          Period: 300,
+          Threshold: 5,
+        });
+      });
+
+      it("alarms when the model key probe fails twice in a row or stops reporting", () => {
+        controlPlane.hasResourceProperties("AWS::CloudWatch::Alarm", {
+          AlarmName: `chatticus-${environmentName}-model-key-probe-failing`,
+          MetricName: "ModelKeyProbeSucceeded",
+          Statistic: "Minimum",
+          Period: 900,
+          EvaluationPeriods: 2,
+          Threshold: 1,
+          ComparisonOperator: "LessThanThreshold",
+          TreatMissingData: "breaching",
+        });
+      });
+
+      it("runs the model key probe every fifteen minutes with read access to its one parameter", () => {
+        controlPlane.hasResourceProperties("AWS::Events::Rule", { ScheduleExpression: "rate(15 minutes)" });
+        const probe = Object.values(controlPlane.findResources("AWS::Lambda::Function")).find((resource: any) =>
+          String(resource.Properties.Description ?? "").includes("stored model key"),
+        )!;
+        assert.equal(probe.Properties.Environment.Variables.OPENAI_API_KEY_PARAMETER, OPENAI_PARAMETER_NAME[environmentName]);
       });
 
       it("covers the FrontDoor function URL 5xx metric", () => {
