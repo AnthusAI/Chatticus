@@ -230,6 +230,18 @@ export function openAiApiKeyParameterName(
   return `${thinTurnParameterPrefix(environment)}/openai-api-key`;
 }
 
+export function openAiApiKeyExpiresOnParameterName(
+  environment: ChatticusCloudEnvironment,
+): string {
+  return `${openAiApiKeyParameterName(environment)}-expires-on`;
+}
+
+export function openAiApiKeyLabelParameterName(
+  environment: ChatticusCloudEnvironment,
+): string {
+  return `${openAiApiKeyParameterName(environment)}-label`;
+}
+
 export function invokeKeySecretArnParameterName(
   environment: ChatticusCloudEnvironment,
 ): string {

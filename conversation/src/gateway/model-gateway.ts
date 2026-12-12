@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { sendWithKeyRefresh } from "./send-with-key-refresh.ts";
 import type { Context } from "hono";
 import type { Decimal } from "../budget/decimal.ts";
 import type { TurnControlStore } from "../domain/turns.ts";
@@ -45,8 +46,10 @@ export type GatewayLogEvent = {
 export type GatewayUpstream = {
 	/** Address of the vendor's API, for example `https://api.openai.com/v1`. */
 	readonly baseUrl: string;
-	/** The real vendor key. It is sent upstream only and appears in no response, header or log event. */
-	readonly apiKey: string;
+	/** The real vendor key, read per request. It is sent upstream only and appears in no response, header or log event. */
+	readonly apiKey: () => string;
+	/** Re-read the stored key now and report whether its value changed; called once after the vendor rejects the key. */
+	readonly refreshApiKey?: () => Promise<boolean>;
 	/** The function that sends the upstream request; tests inject a fake. */
 	readonly fetch: typeof fetch;
 };
@@ -418,17 +421,19 @@ export async function modelGatewayResponsesHandler(c: Context, deps: ModelGatewa
 	}
 
 	let upstreamResponse: Response;
-	try {
-		upstreamResponse = await deps.upstream.fetch(`${deps.upstream.baseUrl}/responses`, {
+	const sendUpstream = () =>
+		deps.upstream.fetch(`${deps.upstream.baseUrl}/responses`, {
 			method: "POST",
 			headers: {
 				"content-type": "application/json",
 				accept: c.req.header("Accept") ?? "application/json",
-				authorization: `Bearer ${deps.upstream.apiKey}`,
+				authorization: `Bearer ${deps.upstream.apiKey()}`,
 			},
 			body: admitted.text,
 			signal: c.req.raw.signal,
 		});
+	try {
+		upstreamResponse = await sendWithKeyRefresh(sendUpstream, deps.upstream.refreshApiKey);
 	} catch (error) {
 		deps.log({ event: "upstream_failed", reason: "request_did_not_complete", errorName: errorNameOf(error), ...scope });
 		return c.json({ detail: "model provider request failed" }, 502);
