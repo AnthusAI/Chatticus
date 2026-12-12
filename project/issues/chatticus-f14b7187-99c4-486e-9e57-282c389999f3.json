@@ -1,0 +1,33 @@
+{
+  "id": "chatticus-f14b7187-99c4-486e-9e57-282c389999f3",
+  "title": "The behaviour suite finishes in under ten minutes by running in shards",
+  "description": "Stream 4 (CI). Needs the owner's Mac: no. Blocked by the flake fix, so that speed work does not hide or move the timeouts.\n\n## Why\nCI takes about 29 minutes, nearly all of it the `conversation` job's `Cucumber features` step. Every merge, every release and (after stream 2) every development deploy waits for it.\n\n## Plan\n1. In `.github/workflows/ci.yml`, split the `conversation` job: `conversation-unit` (packed runtime smoke test, typecheck, vitest, cucumber dry run) and `conversation-features` as a matrix of shards, each with its own moto container.\n2. Shard by feature file. Add `conversation/bin/feature-shard.ts`: reads `features/cucumber-features.txt`, takes `--shard i --of n`, and prints that shard's paths. Balance by a committed duration file produced from the JSON formatter output of a full run, falling back to round robin for files with no recorded duration. `conversation/cucumber.mjs` reads the shard from the environment and keeps today's behaviour when none is set, so local runs are unchanged.\n3. Guard: a vitest test that for n from 1 to 8 every listed feature lands in exactly one shard.\n4. Start with four shards and measure. Public repository runners have 4 cores; keep `parallel: 4` inside each shard unless measurement says otherwise.\n5. The workflow's name stays `CI` and its overall conclusion must still be success only when every shard passes, because `semantic-release.yml` and the new Release workflow key on it.\n6. Record the before and after wall time in `docs/spec-coverage-baseline.md` or the workflow's summary.\n\n## Definition of Done\n- Median wall time of the last 10 CI runs on develop is under 10 minutes, listed in a comment here.\n- The shard guard passes and the dry run still covers every feature once.\n- The stability workflow from the flake fix still shows 20 of 20 with shards.\n\nSource: red-team critique of 2026-12-12, https://claude.ai/artifact/XukjLNm1U85baP5vuTUeJx",
+  "type": "task",
+  "status": "open",
+  "priority": 1,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-8e189109-3771-4d4d-a100-1ce850641d27",
+  "labels": [
+    "stream-4",
+    "red-team-2026-12"
+  ],
+  "dependencies": [
+    {
+      "target": "chatticus-f9e7f459-e7b5-4eba-95a8-0d33d34664e1",
+      "type": "blocked-by"
+    }
+  ],
+  "comments": [],
+  "created_at": "2026-12-12T14:57:50.930038Z",
+  "updated_at": "2026-12-12T14:58:14.980711Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-fable-5-2",
+    "name": "Claude"
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "id": "chatticus-7149a130-525f-4d09-957b-c36cb0ceace4",
+  "title": "Each environment has its own OpenAI key, created for Chatticus",
+  "description": "Stream 5 (model keys). Needs the owner: yes, to create three keys in the OpenAI dashboard, which only he can do. Needs the owner's Mac: yes, to store them.\n\n## Why\nOn 2026-12-10 the working key from `~/Projects/Papyrus/.env` on the owner's Mac was copied into development, staging and production to end the outage. One key now runs three environments and another project. One expiry, leak or limit takes all of them down, spend cannot be told apart by environment, and the previous production key expired with no warning.\n\n## Plan\n1. Ask the owner once, with exact steps: in the OpenAI dashboard create a project named Chatticus, and in it three keys named `chatticus-development`, `chatticus-staging` and `chatticus-production`, each restricted to the model endpoints the product calls. If he sets an expiry, note the date. He pastes nothing into chat: he puts the three values in a file on the Mac that the Remote Control session reads and then deletes, or enters them at a prompt the session opens in his terminal.\n2. On the Mac, write each to `/chatticus/<environment>/thin-turn/openai-api-key` (name from `openAiApiKeyParameterName`, `infra/lib/environments.ts` line 230) as a SecureString with `--overwrite`, without printing the value.\n3. Write a plain String parameter beside each, `/chatticus/<environment>/thin-turn/openai-api-key-expires-on`, holding the expiry date as `YYYY-MM-DD` or `none`, and `/openai-api-key-label` holding the key's name. Add both names to `infra/lib/environments.ts` so code and docs share them.\n4. Until the rotation story lands, force fresh cold starts of the functions that read the key (front door and turn executor in each environment) the way the 2026-12-10 fix did, then confirm one turn per environment answers. After the rotation story lands this step is not needed.\n5. New `docs/MODEL_KEY_ROTATION.md`: where keys live, who can create them, the steps above as a runbook, and how to revoke one. New `infra/rotate-model-key.sh` following the shape of `infra/rotate-invoke-key.sh`: takes the environment, reads the new value from standard input, writes the three parameters, and invokes the model key probe to confirm.\n6. Remove any instruction that points at the Papyrus `.env` as the source of the key, including the line in project memory.\n\n## Definition of Done\n- Three different keys are in place (compare the last four characters only), each environment answered a turn with its own key, and the model key probe is green in all three.\n- The runbook and script are merged.\n- The owner has revoked the shared key for Chatticus use, or said he is keeping it for Papyrus only.\n\nSource: red-team critique of 2026-12-12, https://claude.ai/artifact/XukjLNm1U85baP5vuTUeJx",
+  "type": "task",
+  "status": "open",
+  "priority": 0,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-8e189109-3771-4d4d-a100-1ce850641d27",
+  "labels": [
+    "stream-5",
+    "red-team-2026-12"
+  ],
+  "dependencies": [],
+  "comments": [],
+  "created_at": "2026-12-12T14:57:51.656262Z",
+  "updated_at": "2026-12-12T14:57:51.656616Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-fable-5-2",
+    "name": "Claude"
+  }
+}

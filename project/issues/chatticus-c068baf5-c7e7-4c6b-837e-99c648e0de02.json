@@ -1,0 +1,28 @@
+{
+  "id": "chatticus-c068baf5-c7e7-4c6b-837e-99c648e0de02",
+  "title": "Prove an alarm reaches the owner in development, staging and production",
+  "description": "An alarm nobody receives is the same as no alarm. Before the new alarms count for anything, prove the delivery path.\n\nStream 1 (watch production). Needs the owner's Mac: yes (read-only SNS and CloudWatch calls plus one `set-alarm-state` per environment). Needs the owner: only if a confirmation email is still pending, in which case he clicks the link in it.\n\n## Plan\n1. On the Mac, for each environment, list the subscriptions of the alarm topic created by `ChatticusAlarmTopic` in `infra/lib/alarms.ts` and report whether each is confirmed or `PendingConfirmation`.\n2. If any is pending, re-send the confirmation and tell the owner in one line which inbox and subject to look for.\n3. For each environment, set one existing alarm to ALARM with `aws cloudwatch set-alarm-state` and a reason text that says it is a delivery test, then back to OK. Confirm with the owner that three emails arrived.\n4. Email is easy to miss on a phone. Add a second subscription the owner chooses (SMS to his phone, or the Slack channel he names) in `infra/lib/alarms.ts` behind a per-environment setting read the same way as `readAlarmNotificationEmail` in `infra/lib/budgets-config.ts`. Ask him once which route he wants; default to SMS for production only if he does not answer.\n\n## Definition of Done\n- All three topics have a confirmed subscription, and a test alarm from each was received by the owner.\n- The chosen second route is deployed for production and a test alarm arrived on it.\n- chatticus-dd720a (alert when an alarm topic has no confirmed subscription) is either implemented here or linked as the remaining follow-up.\n\nSource: red-team critique of 2026-12-12, https://claude.ai/artifact/XukjLNm1U85baP5vuTUeJx",
+  "type": "chore",
+  "status": "open",
+  "priority": 0,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-8e189109-3771-4d4d-a100-1ce850641d27",
+  "labels": [
+    "stream-1",
+    "red-team-2026-12"
+  ],
+  "dependencies": [],
+  "comments": [],
+  "created_at": "2026-12-12T14:57:46.054766Z",
+  "updated_at": "2026-12-12T14:57:46.055339Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-fable-5-2",
+    "name": "Claude"
+  }
+}

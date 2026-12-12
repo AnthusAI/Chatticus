@@ -1,0 +1,40 @@
+{
+  "id": "chatticus-88872b9e-91f0-4c0a-9a9b-0b006966c848",
+  "title": "An expiring model key warns two weeks ahead",
+  "description": "As the owner, I want a warning 14 days before a model key expires, so that I rotate it on my schedule and not during an outage.\n\nStream 5 (model keys). Needs the owner's Mac: no. Blocked by the model key probe (stream 1) and by the per-environment keys task, which creates the expiry parameter.\n\n## Plan\n1. Extend `conversation/src/lambdas/model-key-probe.ts`: read `/chatticus/<environment>/thin-turn/openai-api-key-expires-on`. When it holds a date, write embedded metric `ModelKeyDaysUntilExpiry`. When it holds `none`, write nothing. When the parameter is missing or unreadable, write `ModelKeyExpiryUnknown` with value 1.\n2. Allow the probe's role to read that one extra parameter.\n3. Alarms in `infra/lib/control-plane-stack.ts`: `model-key-expiring` when days until expiry is below 14, and `model-key-expiry-unknown` when the unknown metric is 1 for a day. Both go to the alarm topic.\n4. The alarm description says what to do: run `infra/rotate-model-key.sh` per `docs/MODEL_KEY_ROTATION.md`.\n\n## Gherkin\nAdd to `features/model_key_probe.feature`.\n\n```gherkin\nFeature: The model key probe reports when the stored key expires\n\n  Scenario: The probe reports the days left on a dated key\n    Given the stored model key expires in 20 days\n    When the model key probe runs\n    Then the probe writes \"ModelKeyDaysUntilExpiry\" with value 20\n\n  Scenario: A key with no expiry reports no countdown\n    Given the stored model key has no expiry\n    When the model key probe runs\n    Then the probe writes no \"ModelKeyDaysUntilExpiry\"\n\n  Scenario: A missing expiry record is itself reported\n    Given no expiry is recorded for the stored model key\n    When the model key probe runs\n    Then the probe writes \"ModelKeyExpiryUnknown\" with value 1\n```\n\n## Definition of Done\n- Scenarios pass and `infra` tests assert both alarms in all three environments.\n- After deploy, each environment shows either a countdown or nothing, and none shows unknown.\n\nSource: red-team critique of 2026-12-12, https://claude.ai/artifact/XukjLNm1U85baP5vuTUeJx",
+  "type": "story",
+  "status": "open",
+  "priority": 1,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-8e189109-3771-4d4d-a100-1ce850641d27",
+  "labels": [
+    "stream-5",
+    "red-team-2026-12"
+  ],
+  "dependencies": [
+    {
+      "target": "chatticus-83930441-98d4-48a5-ac2c-c71cb996aa10",
+      "type": "blocked-by"
+    },
+    {
+      "target": "chatticus-7149a130-525f-4d09-957b-c36cb0ceace4",
+      "type": "blocked-by"
+    }
+  ],
+  "comments": [],
+  "created_at": "2026-12-12T14:58:12.862585Z",
+  "updated_at": "2026-12-12T14:58:17.202545Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {
+    "project_label": "chatticus",
+    "source": "shared"
+  },
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-fable-5-2",
+    "name": "Claude"
+  }
+}
