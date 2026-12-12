@@ -95,17 +95,18 @@ describe("deploy workflow YAML", () => {
     describe(fileName, () => {
       const contents = readFileSync(join(workflowsDir, fileName), "utf8");
 
-      it(expected.pushBranch === null ? "is manual dispatch or a call from the Release workflow only, with no push trigger" : "triggers on push to its deploy branch, with workflow_dispatch as a manual fallback", () => {
+      it(expected.pushBranch === null ? "is manual dispatch or a call from the Release workflow only, with no push trigger" : "triggers on a completed CI run on its deploy branch, with workflow_dispatch as a manual fallback", () => {
         if (expected.pushBranch === null) {
           assert.match(contents, /^on:\n  workflow_dispatch:\n(?:    inputs:\n      run-smoke-test:\n        type: boolean\n        default: true\n)?  workflow_call:\n(?:    inputs:\n      run-smoke-test:\n        type: boolean\n        default: true\n)?\npermissions:/m);
           assert.doesNotMatch(contents, /^  push:/m);
         } else {
           assert.match(
             contents,
-            new RegExp(`^on:\\n  workflow_dispatch:\\n  push:\\n    branches: \\[${expected.pushBranch}\\]\\n`, "m"),
+            new RegExp(`^on:\\n  workflow_dispatch:\\n  workflow_run:\\n    workflows: \\[CI\\]\\n    types: \\[completed\\]\\n    branches: \\[${expected.pushBranch}\\]\\n`, "m"),
           );
         }
         assert.doesNotMatch(contents, /^  pull_request:/m);
+        assert.doesNotMatch(contents, /^  push:/m);
         assert.doesNotMatch(contents, /^  release:/m);
       });
 
@@ -335,7 +336,7 @@ describe("deploy workflow YAML", () => {
     it("checks out the commit the run was triggered for, so a replaced pending run is always superseded by a later commit", () => {
       for (const kind of ["auth", "controlplane", "mail", "thinturn", "web"]) {
         const contents = readFileSync(join(workflowsDir, `deploy-${kind}-development.yml`), "utf8");
-        assert.match(contents, /- uses: actions\/checkout@v4\n        with:\n          ref: \$\{\{ github\.sha \}\}\n/, kind);
+        assert.match(contents, /- uses: actions\/checkout@v4\n        with:\n          ref: \$\{\{ github\.event\.workflow_run\.head_sha \|\| github\.sha \}\}\n/, kind);
       }
     });
   });
@@ -539,5 +540,26 @@ describe("Release workflow: one run defines done", () => {
 
   it("adds no approval step and no wait timer", () => {
     assert.doesNotMatch(release, /wait-timer|reviewers|approval/i);
+  });
+});
+
+describe("development deploys wait for CI and board commits deploy nothing", () => {
+  const developmentWorkflows = [
+    ...["auth", "controlplane", "mail", "thinturn", "web"].map((kind) => `deploy-${kind}-development.yml`),
+    "build-computer-image-development.yml",
+  ];
+
+  it("each development workflow starts from a completed CI run on develop and deploys only when that run succeeded", () => {
+    for (const fileName of developmentWorkflows) {
+      const contents = readFileSync(join(workflowsDir, fileName), "utf8");
+      assert.match(contents, /workflow_run:\n    workflows: \[CI\]\n    types: \[completed\]\n    branches: \[develop\]\n/, fileName);
+      assert.match(contents, /if: github\.event_name == 'workflow_dispatch' \|\| \(github\.event\.workflow_run\.conclusion == 'success' && github\.event\.workflow_run\.event == 'push'\)/, fileName);
+      assert.match(contents, /ref: \$\{\{ github\.event\.workflow_run\.head_sha \|\| github\.sha \}\}/, fileName);
+    }
+  });
+
+  it("CI ignores commits that change only the project directory", () => {
+    const contents = readFileSync(join(workflowsDir, "ci.yml"), "utf8");
+    assert.match(contents, /  push:\n    branches: \[main, develop\]\n    paths-ignore:\n      - "project\/\*\*"\n  pull_request:\n    paths-ignore:\n      - "project\/\*\*"\n/);
   });
 });
