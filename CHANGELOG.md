@@ -1,3 +1,9 @@
+## [0.54.0](https://github.com/AnthusAI/Chatticus/compare/v0.53.0...v0.54.0) (2026-12-12)
+
+### Features
+
+* Board tab picker with project boards and read-only bot boards (phase 4a) ([#633](https://github.com/AnthusAI/Chatticus/issues/633)) ([6752d02](https://github.com/AnthusAI/Chatticus/commit/6752d0243298c2e4000b2f5acebe3edbb5601e45))
+
 ## [0.53.0](https://github.com/AnthusAI/Chatticus/compare/v0.52.0...v0.53.0) (2026-12-08)
 
 ### Features
