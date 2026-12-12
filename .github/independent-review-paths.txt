@@ -1,0 +1,11 @@
+conversation/src/policy/**
+conversation/src/pi/gate.ts
+conversation/src/auth/**
+conversation/src/http/acting-user.ts
+conversation/src/gateway/**
+infra/lib/*role*
+infra/lib/*deploy*
+infra/customer-role.yml
+.github/workflows/**
+.github/independent-review-paths.txt
+.github/scripts/independent-review-gate.mjs

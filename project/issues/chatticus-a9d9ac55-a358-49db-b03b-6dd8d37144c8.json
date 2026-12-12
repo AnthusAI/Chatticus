@@ -18,9 +18,16 @@
       "type": "blocked-by"
     }
   ],
-  "comments": [],
+  "comments": [
+    {
+      "id": "43271641-3ed4-4f30-8a5e-97d651203e1e",
+      "author": "Claude",
+      "text": "Retroactive review done (read only). Observations 1-9 all confirmed, except 5 which is confirmed in code but not measured. Two new findings: rule errors are ignored (fail-open path) and note_to_channel is always blocked. Findings with files and lines: reviews/2026-12-12-dogwood-retroactive/findings.md in project files. Filed:\n- chatticus-f3571\u2026 Rule or isolate run_terminal: the operator policy has none and the computer can reach anywhere\n- chatticus-57d24\u2026 Cap operator policy limits per organization, not only per bot and channel\n- chatticus-06194\u2026 Stop storing raw terminal commands in policy history\n- chatticus-bb0f1\u2026 Measure and bound the cost of replaying policy history on every tool call\n- chatticus-c4b24\u2026 Build or drop the denial log, owner policy panel and rule-naming approval cards announced on 2026-12-08\n- chatticus-66577\u2026 Treat rule evaluation errors in the operator policy as a denial\n- chatticus-3937c\u2026 Operator policy small corrections: denied attempts, ungated tools, access policy coverage, race, note tool",
+      "created_at": "2026-12-12T15:01:55.000000Z"
+    }
+  ],
   "created_at": "2026-12-12T14:57:49.757948Z",
-  "updated_at": "2026-12-12T14:58:15.786605Z",
+  "updated_at": "2026-12-12T15:01:55.000000Z",
   "closed_at": null,
   "right_now_summary": null,
   "right_now_updated_at": null,

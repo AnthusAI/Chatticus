@@ -1,0 +1,29 @@
+{
+  "id": "chatticus-f35719d5-e1fe-4da3-b52c-af18bbdfb9ea",
+  "title": "Rule or isolate run_terminal: the operator policy has none and the computer can reach anywhere",
+  "description": "Severity high. `conversation/src/policy/dogwood/operator-policy.ts` has no rule for `run_terminal`, which is in `tool-action-schema.ts` line 12. `infra/lib/computer-stack.ts` line 147 and `infra/lib/customer-computers-stack.ts` line 111 set `allowAllOutbound: true`, so one allowed command can send workspace data anywhere. `docs/THREAT_MODEL.md` item 6 calls egress approval-class.\n\nProposed fix: add an operator rule that caps `run_terminal` per hour and denies it for non-owners, and restrict computer egress (proxy or allow list) so the rule is not the only barrier.\n\n```gherkin\nScenario: A member's terminal command is denied by the operator policy\n  Given a conversation with an operator policy\n  When a member's bot runs a terminal command\n  Then the command is denied by a rule that names run_terminal\n```\n\nFound by the retroactive review of the Dogwood enforcement (chatticus-a9d9ac); see reviews/2026-12-12-dogwood-retroactive/findings.md in project files.",
+  "type": "task",
+  "status": "open",
+  "priority": 1,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-8e189109-3771-4d4d-a100-1ce850641d27",
+  "labels": [
+    "stream-3",
+    "red-team-2026-12",
+    "dogwood"
+  ],
+  "dependencies": [],
+  "comments": [],
+  "created_at": "2026-12-12T15:01:55.000000Z",
+  "updated_at": "2026-12-12T15:01:55.000000Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-sonnet-5-5",
+    "name": "Claude"
+  }
+}
