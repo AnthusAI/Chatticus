@@ -2,6 +2,15 @@ name: Deploy ControlPlane (staging)
 
 on:
   workflow_dispatch:
+    inputs:
+      run-smoke-test:
+        type: boolean
+        default: true
+  workflow_call:
+    inputs:
+      run-smoke-test:
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -44,6 +53,7 @@ jobs:
 
   smoke-test:
     needs: deploy
+    if: inputs.run-smoke-test
     permissions:
       contents: read
       id-token: write

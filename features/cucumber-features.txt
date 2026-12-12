@@ -159,6 +159,7 @@ features/computer_owner_long_lived.feature
 features/web_computer_files.feature
 features/web_costs.feature
 features/web_kanbus_board.feature
+features/web_bot_board_picker.feature
 features/computer_file_live_supervisor.feature
 features/computer_file_overlay_supervisor.feature
 features/computer_file_overlay_authority.feature
@@ -201,3 +202,6 @@ features/message_erasure.feature
 features/session_rebuild.feature
 features/operator_policy.feature
 features/host_policy_decisions.feature
+features/independent_review_gate.feature
+features/turn_outcome_metrics.feature
+features/model_key_probe.feature

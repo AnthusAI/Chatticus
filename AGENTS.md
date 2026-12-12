@@ -254,6 +254,22 @@ comments, status changes, and `project/wiki` pages commit on `develop`
 and push. No feature branch, no PR, no review loop. Mixing board files
 into a product PR is also wrong: land the board on `develop` first.
 
+## What a release is
+
+A release is done only when one **Release** workflow run on `main` is green.
+The run checks that CI passed on the released commit, deploys the control
+plane, thin turn, auth and web to staging in that order, runs the staging
+acceptance smoke test, deploys the same four to production, checks that the
+production site and API answer, and ends with a report job that fails unless
+every job succeeded. Dispatch it with `gh workflow run release.yml --ref main`.
+
+A thread reports a release by linking that run and saying nothing the run does
+not show. Never report a release from individual deploy runs. The eight
+`deploy-{controlplane,thinturn,auth,web}-{staging,production}.yml` buttons are
+for emergencies; a thread that uses one must say so and must not call the
+result a release. Staging and production workflows must be dispatched from
+`main`.
+
 ## Cloud environments
 
 Chatticus has three named environments for the thin-turn front door:
@@ -385,6 +401,10 @@ No human GitHub reviewer will show up. Review is done in this session with
 Do not mark a PR ready and wait. Launch a reviewer against `develop`, treat
 request-changes as blocking, and have a second agent apply fixes. Approval
 from that loop is the merge gate, not a person on the PR.
+
+## Independent review of risky changes
+
+A pull request that touches a path in `.github/independent-review-paths.txt` (policy, tool gate, auth, IAM, deploy roles, workflows) fails the `Independent review` check until a separate reviewer thread comments `Independent review: pass <full head commit>`. When the check fails, ask the coordinator for a reviewer thread and wait for its comment. Never merge while the check is failing, and never write the pass comment on your own pull request. See `docs/INDEPENDENT_REVIEW.md`.
 
 ## Milestones
 

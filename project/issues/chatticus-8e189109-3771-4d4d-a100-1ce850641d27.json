@@ -1,0 +1,25 @@
+{
+  "id": "chatticus-8e189109-3771-4d4d-a100-1ce850641d27",
+  "title": "Watched production and trustworthy releases: first fixes from the 2026-12-12 red-team critique",
+  "description": "Purpose: close the six gaps the 2026-12-12 red-team critique ranked first. Critique: https://claude.ai/artifact/XukjLNm1U85baP5vuTUeJx\n\nAs the owner, I want production watched by machines and a release defined by one green run, so that I stop finding outages by hand and stop receiving false reports of done.\n\nWhat happened:\n- Production's OpenAI key expired and every turn failed until the owner sent a message by hand on 2026-12-10. No alarm fired and no check runs against production.\n- The 2026-12-08 policy rollout was reported live on staging while the staging thin turn run (48153106278) was cancelled with zero jobs. Production was deployed 13 minutes after CI went red on the same commit.\n- The Dogwood enforcement change (1,292 added lines, 41 files) reached production about 100 minutes after it was opened, with no review.\n- The behaviour suite takes about 29 minutes and failed 5 of its last 12 runs on 20 second step timeouts.\n- One OpenAI key copied from another project runs development, staging and production.\n\nFive independent work streams, one implementation thread each:\n1. Watch production: turn outcome alarms, model key probe, synthetic production turn, proof that an alarm reaches the owner.\n2. Releases: one Release workflow, development deploys after CI, only main deploys to staging and production.\n3. Independent review: a gate on risky paths, a reviewer brief, a retroactive review of the Dogwood enforcement.\n4. CI: remove the timeout flake, then shard the suite to under ten minutes.\n5. Model keys: one key per environment, rotation without restarts, expiry warning.\n\nRules that apply to every child:\n- No approval step, wait timer or required human reviewer is added anywhere. The owner has ruled those out.\n- No AWS access keys. AWS work that the deploy workflows cannot do runs on the owner's Mac (profile chatticus-production); each child says whether it needs that.\n- Never skip, disable or quarantine a scenario to get green.\n- Done means every Definition of Done line in the child holds on development, staging and production where the child names them.\n\nDefinition of Done for the epic: every child is closed, and one release has gone out through the Release workflow with the production checks green.",
+  "type": "epic",
+  "status": "open",
+  "priority": 0,
+  "assignee": null,
+  "creator": null,
+  "parent": null,
+  "labels": [],
+  "dependencies": [],
+  "comments": [],
+  "created_at": "2026-12-12T14:54:56.101391Z",
+  "updated_at": "2026-12-12T14:54:56.104070Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-fable-5-2",
+    "name": "Claude"
+  }
+}

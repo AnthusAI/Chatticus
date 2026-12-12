@@ -19,7 +19,7 @@ import {
 	type TurnClaim,
 } from "../domain/turns.ts";
 import { MemberStandingRequiredError, StaleAttemptError, TurnTerminalError } from "../http/errors.ts";
-import { type ChannelMessageDraft, recordInputLine, writeAttributedMessage } from "../pi/channel-log.ts";
+import { type ChannelMessageDraft, recordInputLine, writeAttributedMessages } from "../pi/channel-log.ts";
 import { CommitOutcomeUnknown, findStorageFailure, OwnershipLost } from "../pi/errors.ts";
 import { chatticusExtensions } from "../pi/extension.ts";
 import { type ComputerToolCall, type ComputerToolHandoff, computerToolsExtension } from "../pi/computer-tools.ts";
@@ -39,6 +39,7 @@ import { storageIdFor } from "../storage/storage-support.ts";
 import type { Bot } from "../store/codecs/bot.ts";
 import type { Channel } from "../domain/channels.ts";
 import { classifyModelFailure, summarizeProviderFailure } from "./classify-errors.ts";
+import { recordTurnCompletedMetric, recordTurnFailedMetric } from "./turn-outcome-metric.ts";
 import { formatLogLine } from "../observability/log-line.ts";
 import { DEFAULT_TOKEN_FLUSH_BYTES, DEFAULT_TOKEN_FLUSH_MILLISECONDS, TokenCoalescer } from "./coalescer.ts";
 import { AgentEventDelivery, createAgentEventListener, TurnEventWriter, writeToolCallOnce } from "./event-stream.ts";
@@ -55,6 +56,9 @@ import { computerToolUnavailableText, computerWorkRefusal, type ParkDependencies
 import { buildSystemPrompt } from "./prompt.ts";
 import { DEFAULT_YIELD_BELOW_MILLISECONDS, yieldAttempt } from "./yield.ts";
 import type { ExecutorDeps, ExecutorTuning, TurnExecutionJob, TurnExecutionOutcome } from "./types.ts";
+
+const MAILBOX_REMOVAL_CONCURRENCY = 25;
+const ATTRIBUTED_MESSAGES_PER_COMMIT = 50;
 
 /** The design's timing: renew every 20 seconds, look for steered messages twice a second, Pi retries twice. */
 export const DEFAULT_EXECUTOR_TUNING: ExecutorTuning = {
@@ -355,6 +359,7 @@ class TurnAttempt {
 		await recordTurnCost(inputs, "completed", reply.messageSeq);
 		this.deps.faults?.maybeCrash("completion_append", "after");
 		await completeTurn(this.deps.turns, this.job.tenantId, this.job.turnId, this.attemptId, reply.messageSeq, completedEventBody(reply.body));
+		recordTurnCompletedMetric(this.job.turnId);
 		await requestPendingErasureCompletion(this.deps, this.job.tenantId, this.turn.channelId);
 		return "done";
 	}
@@ -526,6 +531,7 @@ class TurnAttempt {
 		await Promise.race([cost, costWait.promise]);
 		costWait.cancel();
 		await failTurn(this.deps.turns, this.job.tenantId, this.job.turnId, this.attemptId, MODEL_CALL_DEADLINE_REASON);
+		recordTurnFailedMetric(this.job.turnId, MODEL_CALL_DEADLINE_REASON);
 		return "failed";
 	}
 
@@ -561,6 +567,7 @@ class TurnAttempt {
 			await recordTurnCost(this.finalizeInputs(this.session, this.root), "failed");
 		}
 		await failTurn(this.deps.turns, this.job.tenantId, this.job.turnId, this.attemptId, reason);
+		recordTurnFailedMetric(this.job.turnId, reason);
 		await requestPendingErasureCompletion(this.deps, this.job.tenantId, this.turn.channelId);
 		return "failed";
 	}
@@ -691,11 +698,30 @@ class TurnAttempt {
 		await this.recordPending(session);
 		const tracked = new Set(this.inputs.map((input) => input.item?.messageId));
 		const items = await listMailbox(this.mailbox, this.job.tenantId, this.job.botId, this.turn.channelId);
+		let bystanderItemsAwaitingWrite: Array<{ item: MailboxItem; body: string }> = [];
+		const writeBystanderItemsAsOneCommit = async (): Promise<void> => {
+			if (bystanderItemsAwaitingWrite.length === 0) return;
+			const batch = bystanderItemsAwaitingWrite;
+			bystanderItemsAwaitingWrite = [];
+			for (let start = 0; start < batch.length; start += ATTRIBUTED_MESSAGES_PER_COMMIT) {
+				await writeAttributedMessages(
+					session.harness,
+					batch.slice(start, start + ATTRIBUTED_MESSAGES_PER_COMMIT).map(({ item, body }) => ({ ...draftOf(item), body })),
+					this.context,
+				);
+			}
+			for (let start = 0; start < batch.length; start += MAILBOX_REMOVAL_CONCURRENCY) {
+				await Promise.all(
+					batch.slice(start, start + MAILBOX_REMOVAL_CONCURRENCY).map(({ item }) => removeMailboxItem(this.mailbox, item)),
+				);
+			}
+		};
 		for (const item of items) {
 			if (tracked.has(item.messageId)) continue;
 			const isPrompt = item.seq === this.turn.promptMessageSeq;
 			const body = item.bodyInRecord === true ? await recordBodyOf(this.deps.messaging, item) : item.body;
 			if (isPrompt || item.addressedToBotId === this.job.botId) {
+				await writeBystanderItemsAsOneCommit();
 				const requestId = isPrompt ? `turn:${this.job.turnId}` : `msg:${item.messageId}`;
 				const submission = await root.submit(
 					isPrompt
@@ -706,10 +732,10 @@ class TurnAttempt {
 				this.track(requestId, isPrompt, item, submission);
 				tracked.add(item.messageId);
 			} else if (this.inputs.every((input) => input.settled !== null)) {
-				await writeAttributedMessage(session.harness, { ...draftOf(item), body }, this.context);
-				await removeMailboxItem(this.mailbox, item);
+				bystanderItemsAwaitingWrite.push({ item, body });
 			}
 		}
+		await writeBystanderItemsAsOneCommit();
 		await this.recordPending(session);
 	}
 }

@@ -1,0 +1,41 @@
+name: Start moto
+description: Restore or pull the pinned moto image from cache and start it on port 5555.
+runs:
+  using: composite
+  steps:
+    - name: Restore the moto image from the cache
+      id: moto-image-cache
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/moto-image.tar
+        key: moto-image-5.2.3
+
+    - name: Pull the moto image when it is not cached
+      if: steps.moto-image-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        for attempt in 1 2 3 4 5; do
+          if docker pull "$MOTO_IMAGE"; then
+            docker save "$MOTO_IMAGE" -o "$RUNNER_TEMP/moto-image.tar"
+            exit 0
+          fi
+          sleep $((attempt * 20))
+        done
+        exit 1
+
+    - name: Start moto
+      shell: bash
+      run: |
+        if [ "${{ steps.moto-image-cache.outputs.cache-hit }}" = "true" ]; then
+          docker load -i "$RUNNER_TEMP/moto-image.tar"
+        fi
+        docker run -d --rm --name moto -p 5555:5000 "$MOTO_IMAGE"
+
+    - name: Wait for moto
+      shell: bash
+      run: |
+        for i in $(seq 1 30); do
+          if (echo > /dev/tcp/127.0.0.1/5555) 2>/dev/null; then exit 0; fi
+          sleep 1
+        done
+        exit 1

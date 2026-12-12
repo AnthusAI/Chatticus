@@ -120,6 +120,32 @@ export async function writeAttributedMessage(
 	}, context);
 }
 
+/**
+ * Commit attributed user-role entries and their channel log lines for many messages in ONE commit. Idempotent by
+ * message id: a message already in the log is skipped, so a retry after a crash writes only what is missing.
+ *
+ * @param session The owner's session.
+ * @param drafts The messages, in channel order.
+ * @param context Cancellation context.
+ */
+export async function writeAttributedMessages(
+	session: Committer,
+	drafts: ChannelMessageDraft[],
+	context: Context = BACKGROUND_CONTEXT,
+): Promise<void> {
+	if (drafts.length === 0) return;
+	await session.commit(async (tx) => {
+		const log = await tx.doc(ChannelLogDoc, ROOT_CONVERSATION_ID);
+		const recordedMessageIds = new Set(log.lines.map((line) => line.messageId));
+		for (const draft of drafts) {
+			if (recordedMessageIds.has(draft.messageId)) continue;
+			const entry = await tx.appendEntry(ROOT_CONVERSATION_ID, attributedWriteEntryDraft(draft));
+			log.lines.push(draftLine(draft, entry.id));
+			recordedMessageIds.add(draft.messageId);
+		}
+	}, context);
+}
+
 /** How far an input submission's channel log line is: not placed yet, just added, or already there. */
 export type InputLineState = "pending" | "added" | "present";
 

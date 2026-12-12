@@ -1,6 +1,7 @@
 import { KanbusApi } from "@kanbus/cdk";
 import * as cdk from "aws-cdk-lib";
 import * as cloudwatch from "aws-cdk-lib/aws-cloudwatch";
+import * as cloudwatchActions from "aws-cdk-lib/aws-cloudwatch-actions";
 import * as dynamodb from "aws-cdk-lib/aws-dynamodb";
 import * as events from "aws-cdk-lib/aws-events";
 import * as eventsTargets from "aws-cdk-lib/aws-events-targets";
@@ -18,6 +19,11 @@ import {
   ALARM_PERIOD,
   ChatticusAlarmTopic,
   FRONT_DOOR_5XX_THRESHOLD,
+  MODEL_KEY_PROBE_INTERVAL_MINUTES,
+  OPERATOR_POLICY_UNAVAILABLE_THRESHOLD,
+  TURN_FAILURE_SHARE_MINIMUM_FAILED_TURNS,
+  TURN_FAILURE_SHARE_THRESHOLD,
+  TURN_FAILURE_SHARE_WINDOW,
   TURN_QUEUE_OLDEST_MESSAGE_SECONDS,
   createChatticusAlarm,
 } from "./alarms";
@@ -621,6 +627,20 @@ export class ControlPlaneStack extends cdk.Stack {
       throw new Error("The broker fault switch is set but the owner credential broker is not wired in this stack.");
     }
 
+    const modelKeyProbeFunction = nodeFunction(
+      "ModelKeyProbe",
+      "model-key-probe.ts",
+      256,
+      30,
+      "Every fifteen minutes lists models with the stored model key, so a dead key raises an alarm without any traffic.",
+      { ...sharedEnvironment, ...openAiEnvironment },
+    );
+    grantOpenAiKeyRead(modelKeyProbeFunction);
+    new events.Rule(this, "ModelKeyProbeSchedule", {
+      schedule: events.Schedule.rate(cdk.Duration.minutes(MODEL_KEY_PROBE_INTERVAL_MINUTES)),
+      targets: [new eventsTargets.LambdaFunction(modelKeyProbeFunction)],
+    });
+
     const alarmTopic = new ChatticusAlarmTopic(this, "AlarmNotifications", {
       environmentName,
       notificationEmail: readAlarmNotificationEmail(this),
@@ -632,6 +652,7 @@ export class ControlPlaneStack extends cdk.Stack {
       ["TurnProbe", "turnprobe", turnProbeFunction],
       ["ComputerStarter", "computerstarter", computerStarterFunction],
       ["MessageErasure", "messageerasure", messageErasureFunction],
+      ["ModelKeyProbe", "modelkeyprobe", modelKeyProbeFunction],
       ...(this.ownerCredentialBrokerFunction
         ? ([["OwnerCredentialBroker", "ownercredentialbroker", this.ownerCredentialBrokerFunction]] as const)
         : []),
@@ -687,6 +708,9 @@ export class ControlPlaneStack extends cdk.Stack {
       lookAt: "the FrontDoor function logs for the failing request, and whether OpenAI or DynamoDB is degraded.",
       topic,
     });
+
+    this.addTurnOutcomeAlarms(environmentName, topic);
+    this.addModelKeyProbeAlarm(environmentName, topic);
 
     const throttleMetrics: Record<string, cloudwatch.IMetric> = {};
     functions.forEach(([, , target], position) => {
@@ -766,5 +790,74 @@ export class ControlPlaneStack extends cdk.Stack {
         topic,
       });
     }
+  }
+
+  private addTurnOutcomeAlarms(environmentName: ChatticusCloudEnvironment, topic: sns.ITopic): void {
+    const namespace = `Chatticus/${environmentName}`;
+    const sum = { period: ALARM_PERIOD, statistic: "Sum" };
+    const failureShareWindow = { period: TURN_FAILURE_SHARE_WINDOW, statistic: "Sum" };
+    const turnsFailed = new cloudwatch.Metric({ namespace, metricName: "TurnsFailed", ...failureShareWindow });
+    const turnsCompleted = new cloudwatch.Metric({ namespace, metricName: "TurnsCompleted", ...failureShareWindow });
+
+    createChatticusAlarm(this, "TurnsFailedShareAlarm", {
+      environmentName,
+      nameSuffix: "turns-failed-share",
+      metric: new cloudwatch.MathExpression({
+        expression: `IF(FILL(failed, 0) >= ${TURN_FAILURE_SHARE_MINIMUM_FAILED_TURNS}, FILL(failed, 0) / (FILL(failed, 0) + FILL(completed, 0)), 0)`,
+        usingMetrics: { failed: turnsFailed, completed: turnsCompleted },
+        period: TURN_FAILURE_SHARE_WINDOW,
+        label: "Share of finished turns that failed",
+      }),
+      threshold: TURN_FAILURE_SHARE_THRESHOLD,
+      comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
+      summary: `More than half of the turns that finished in ${environmentName} in the last fifteen minutes failed, and at least ${TURN_FAILURE_SHARE_MINIMUM_FAILED_TURNS} did.`,
+      lookAt: `the TurnsFailed metric by FailureClass in the ${namespace} namespace, then the TurnExecutor logs for provider_failed lines.`,
+      topic,
+    });
+
+    createChatticusAlarm(this, "ProviderAuthenticationFailuresAlarm", {
+      environmentName,
+      nameSuffix: "provider-authentication-failures",
+      metric: new cloudwatch.Metric({
+        namespace,
+        metricName: "TurnsFailed",
+        dimensionsMap: { FailureClass: "provider_authentication" },
+        ...sum,
+      }),
+      threshold: 1,
+      comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+      summary: `A ${environmentName} turn failed because the model provider rejected the API key.`,
+      lookAt: `the stored model key at the SSM parameter for ${environmentName}: replace it, then run the model key probe and confirm ModelKeyProbeSucceeded returns to 1.`,
+      topic,
+    });
+
+    createChatticusAlarm(this, "OperatorPolicyUnavailableAlarm", {
+      environmentName,
+      nameSuffix: "operator-policy-unavailable",
+      metric: new cloudwatch.Metric({ namespace, metricName: "OperatorPolicyUnavailable", ...sum }),
+      threshold: OPERATOR_POLICY_UNAVAILABLE_THRESHOLD,
+      comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+      summary: `The ${environmentName} operator or access policy could not decide ${OPERATOR_POLICY_UNAVAILABLE_THRESHOLD} or more times in five minutes, so tool calls are being blocked.`,
+      lookAt: "the operator_policy_error and access_policy_error log lines in the TurnExecutor and FrontDoor logs, and the Dogwood module and policy history table health.",
+      topic,
+    });
+  }
+
+  private addModelKeyProbeAlarm(environmentName: ChatticusCloudEnvironment, topic: sns.ITopic): void {
+    const alarm = new cloudwatch.Alarm(this, "ModelKeyProbeFailingAlarm", {
+      alarmName: `chatticus-${environmentName}-model-key-probe-failing`,
+      alarmDescription: `The ${environmentName} model key probe reported a failure for two checks in a row, or stopped reporting. Look at: the ModelKeyProbe logs for the HTTP status and error code, then the stored model key.`,
+      metric: new cloudwatch.Metric({
+        namespace: `Chatticus/${environmentName}`,
+        metricName: "ModelKeyProbeSucceeded",
+        period: cdk.Duration.minutes(MODEL_KEY_PROBE_INTERVAL_MINUTES),
+        statistic: "Minimum",
+      }),
+      threshold: 1,
+      comparisonOperator: cloudwatch.ComparisonOperator.LESS_THAN_THRESHOLD,
+      evaluationPeriods: 2,
+      treatMissingData: cloudwatch.TreatMissingData.BREACHING,
+    });
+    alarm.addAlarmAction(new cloudwatchActions.SnsAction(topic));
   }
 }

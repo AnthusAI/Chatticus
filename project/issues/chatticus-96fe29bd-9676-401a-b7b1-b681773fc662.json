@@ -1,0 +1,28 @@
+{
+  "id": "chatticus-96fe29bd-9676-401a-b7b1-b681773fc662",
+  "title": "Only main can deploy to staging and production",
+  "description": "As the owner, I want GitHub to refuse any staging or production job that does not run from main, so that a pushed branch with its own workflow cannot borrow the production deploy role.\n\nStream 2 (releases). Needs the owner's Mac: yes. Changing environment settings needs repository admin, which the cloud threads' GitHub access does not have; the owner's `gh` login on the Mac does.\n\n## Why\nThe deploy roles trust the OIDC subject `repo:...:environment:<name>` (`infra/lib/github-deploy-stack.ts` line 92, `infra/lib/account-github-deploy-stack.ts` line 178). Any workflow in the repository that declares `environment: production` gets the role. The repository has no branch protection and, by the owner's decision, no environment approvals. The code already admits the boundary is procedural (`account-github-deploy-stack.ts` lines 36 to 48). A deployment branch policy is a branch restriction, not an approval, so it fits the owner's rule.\n\n## Plan\n1. On the Mac, with `gh api`, for `staging` and `production`: `PUT repos/AnthusAI/Chatticus/environments/<name>` with `deployment_branch_policy` set to custom branch policies, then `POST .../deployment-branch-policies` with `name=main`. For `development`: the same with `name=develop`. Set no reviewers and no wait timer. First read and record the current settings in a comment here.\n2. Add `infra/scripts/verify-environment-branch-policies.sh` that reads the three environments through the API and exits non-zero unless staging and production allow exactly `main`, development allows exactly `develop`, and none has reviewers or a wait timer. Document it in `docs/AWS_AUTH.md`. It needs admin read, so it runs on the Mac, not in CI.\n3. Prove the refusal: push a throwaway branch whose only change is a workflow with `environment: production` and one `echo` step, dispatch it, record that GitHub rejects the job before any step runs, then delete the branch.\n4. The Release workflow and the emergency production buttons must be dispatched from main. Say so in `AGENTS.md` next to the release section.\n\n## Gherkin\n```gherkin\nFeature: Staging and production accept deployments from main only\n\n  Scenario: A job on another branch is refused the production environment\n    Given the production environment allows deployments from \"main\" only\n    When a workflow on branch \"anything-else\" asks for the production environment\n    Then GitHub rejects the job before it runs a step\n\n  Scenario: The restriction adds no approval\n    Given the staging and production environments\n    Then neither has a required reviewer or a wait timer\n```\nThese describe GitHub settings, so they are proven by the verify script and the throwaway branch test, not by `cucumber-js`. Record both outputs here.\n\n## Definition of Done\n- Verify script passes on the Mac; its output is in a comment.\n- The throwaway branch test was refused; the run link is in a comment and the branch is deleted.\n\n## Follow-ups to file, not to do here\n- Per-environment CDK bootstrap qualifier, so the development role cannot change production through the shared bootstrap execution role (named in the comment at `account-github-deploy-stack.ts` lines 36 to 48).\n- Pin third-party actions in deploy workflows to commit hashes.\n\nSource: red-team critique of 2026-12-12, https://claude.ai/artifact/XukjLNm1U85baP5vuTUeJx",
+  "type": "story",
+  "status": "open",
+  "priority": 0,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-8e189109-3771-4d4d-a100-1ce850641d27",
+  "labels": [
+    "stream-2",
+    "red-team-2026-12"
+  ],
+  "dependencies": [],
+  "comments": [],
+  "created_at": "2026-12-12T14:57:47.884404Z",
+  "updated_at": "2026-12-12T14:57:47.885060Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-fable-5-2",
+    "name": "Claude"
+  }
+}

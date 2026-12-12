@@ -236,9 +236,9 @@ describe("ControlPlaneStack", () => {
     assert.equal(variables.CHATTICUS_HOST_STARTER, undefined);
   });
 
-  it("lets only the FrontDoor and the executor read the OpenAI key parameter", () => {
+  it("lets only the FrontDoor, the executor and the model key probe read the OpenAI key parameter", () => {
     const parameterName = "/chatticus/development/thin-turn/openai-api-key";
-    for (const fragment of ["TypeScript front door", "TurnRuns consumer"]) {
+    for (const fragment of ["TypeScript front door", "TurnRuns consumer", "stored model key"]) {
       const variables = functionByDescription(development, fragment).Environment.Variables;
       assert.equal(variables.OPENAI_API_KEY_PARAMETER, parameterName);
     }
@@ -250,7 +250,7 @@ describe("ControlPlaneStack", () => {
     const readers = policies.filter((policy) =>
       JSON.stringify(policy.Properties.PolicyDocument).includes(`parameter${parameterName}`),
     );
-    assert.equal(readers.length, 2);
+    assert.equal(readers.length, 3);
   });
 
   it("consumes each queue with batch size 1 and reports start failures per item", () => {

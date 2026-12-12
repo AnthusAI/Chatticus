@@ -1,0 +1,186 @@
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+  id-token: write
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+jobs:
+  require-green-ci:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Refuse anything but main
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::A release runs from main only; this run is on ${GITHUB_REF}."
+            exit 1
+          fi
+
+      - name: Require a successful CI run for the released commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASED_SHA: ${{ github.sha }}
+        run: |
+          covered_sha="$RELEASED_SHA"
+          for _ in 1 2 3 4 5; do
+            message=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${covered_sha}" --jq '.commit.message')
+            case "$message" in
+              *"[skip ci]"*) covered_sha=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${covered_sha}" --jq '.parents[0].sha') ;;
+              *) break ;;
+            esac
+          done
+          echo "Released commit ${RELEASED_SHA}; CI must have passed on ${covered_sha}."
+          deadline=$(( $(date +%s) + 2700 ))
+          while true; do
+            run=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${covered_sha}&per_page=100" \
+              --jq '[.workflow_runs[] | select(.event == "push" or .event == "pull_request")] | sort_by(.created_at) | last // empty | "\(.status) \(.conclusion) \(.html_url)"')
+            status=$(echo "$run" | cut -d' ' -f1)
+            conclusion=$(echo "$run" | cut -d' ' -f2)
+            url=$(echo "$run" | cut -d' ' -f3)
+            if [ "$status" = "completed" ]; then
+              if [ "$conclusion" = "success" ]; then
+                echo "CI passed: ${url}"
+                exit 0
+              fi
+              echo "::error::CI on ${covered_sha} finished as ${conclusion}: ${url}"
+              exit 1
+            fi
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "::error::Gave up after 45 minutes waiting for CI on ${covered_sha} (${run:-no run found})."
+              exit 1
+            fi
+            echo "Waiting for CI on ${covered_sha}: ${run:-no run found yet}"
+            sleep 60
+          done
+
+  staging-controlplane:
+    needs: require-green-ci
+    uses: ./.github/workflows/deploy-controlplane-staging.yml
+    with:
+      run-smoke-test: false
+    permissions:
+      contents: read
+      id-token: write
+
+  staging-thinturn:
+    needs: staging-controlplane
+    uses: ./.github/workflows/deploy-thinturn-staging.yml
+    with:
+      run-smoke-test: false
+    permissions:
+      contents: read
+      id-token: write
+
+  staging-auth:
+    needs: staging-thinturn
+    uses: ./.github/workflows/deploy-auth-staging.yml
+    permissions:
+      contents: read
+      id-token: write
+
+  staging-web:
+    needs: staging-auth
+    uses: ./.github/workflows/deploy-web-staging.yml
+    with:
+      run-smoke-test: false
+    permissions:
+      contents: read
+      id-token: write
+
+  staging-smoke:
+    needs: staging-web
+    uses: ./.github/workflows/acceptance-smoke-test.yml
+    with:
+      environment: staging
+    permissions:
+      contents: read
+      id-token: write
+
+  production-controlplane:
+    needs: staging-smoke
+    uses: ./.github/workflows/deploy-controlplane-production.yml
+    permissions:
+      contents: read
+      id-token: write
+
+  production-thinturn:
+    needs: production-controlplane
+    uses: ./.github/workflows/deploy-thinturn-production.yml
+    permissions:
+      contents: read
+      id-token: write
+
+  production-auth:
+    needs: production-thinturn
+    uses: ./.github/workflows/deploy-auth-production.yml
+    permissions:
+      contents: read
+      id-token: write
+
+  production-web:
+    needs: production-auth
+    uses: ./.github/workflows/deploy-web-production.yml
+    permissions:
+      contents: read
+      id-token: write
+
+  production-check:
+    needs: production-web
+    runs-on: ubuntu-latest
+    steps:
+      - name: Production site and API answer
+        run: |
+          curl --fail --silent --show-error --retry 5 --retry-delay 10 --retry-all-errors --output /dev/null https://hey.chattic.us/
+          curl --fail --silent --show-error --retry 5 --retry-delay 10 --retry-all-errors --output /dev/null https://hey.chattic.us/api/health
+
+  report:
+    if: always()
+    needs:
+      - require-green-ci
+      - staging-controlplane
+      - staging-thinturn
+      - staging-auth
+      - staging-web
+      - staging-smoke
+      - production-controlplane
+      - production-thinturn
+      - production-auth
+      - production-web
+      - production-check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Write the release table and fail unless every job succeeded
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          result() { echo "$NEEDS_JSON" | jq -r --arg job "$1" '.[$job].result'; }
+          development_result() {
+            gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/deploy-$1-development.yml/runs?branch=develop&status=completed&per_page=1" \
+              --jq '.workflow_runs[0].conclusion // "none"'
+          }
+          {
+            echo "## Release of ${GITHUB_SHA}"
+            echo
+            echo "| Component | Development (latest on develop) | Staging | Production |"
+            echo "| --- | --- | --- | --- |"
+            for component in controlplane thinturn auth web; do
+              echo "| ${component} | $(development_result "$component") | $(result "staging-${component}") | $(result "production-${component}") |"
+            done
+            echo "| CI gate | | $(result require-green-ci) | |"
+            echo "| Smoke test | | $(result staging-smoke) | |"
+            echo "| Live check | | | $(result production-check) |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          not_successful=$(echo "$NEEDS_JSON" | jq -r 'to_entries | map(select(.value.result != "success")) | map("\(.key)=\(.value.result)") | join(", ")')
+          if [ -n "$not_successful" ]; then
+            echo "::error::Release is not done. Not successful: ${not_successful}"
+            exit 1
+          fi
+          echo "Every job succeeded. This run is the definition of done."

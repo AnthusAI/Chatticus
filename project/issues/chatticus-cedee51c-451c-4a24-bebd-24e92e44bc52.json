@@ -1,0 +1,28 @@
+{
+  "id": "chatticus-cedee51c-451c-4a24-bebd-24e92e44bc52",
+  "title": "A failed turn is counted, and a run of failed turns raises an alarm",
+  "description": "As the owner, I want every finished turn counted by outcome and an alarm when turns keep failing, so that a dead model key or a broken policy engine reaches me within minutes instead of when I next send a message.\n\nStream 1 (watch production). Needs the owner's Mac: no. Deploys through the existing workflows.\n\n## Why\nOn 2026-12-10 every production turn failed with \"The model provider rejected the API key\". The existing alarms (Lambda errors, front door 5xx, throttles, dead letters, queue age, table throttles in `infra/lib/control-plane-stack.ts` around lines 664 to 752) all stayed quiet because a turn that fails cleanly is not a Lambda error.\n\n## Plan\n1. Add `conversation/src/turn/turn-outcome-metric.ts`: one function that writes a CloudWatch embedded metric format log line for a finished turn. Namespace `Chatticus/<environment>`. Metrics `TurnsCompleted` and `TurnsFailed`, both count 1. `TurnsFailed` carries one dimension `FailureClass` with exactly these values: `provider_authentication`, `provider_other`, `deadline`, `policy_unavailable`, `other`. No tenant, user, bot or channel in dimensions or properties beyond `turn_id`.\n2. Call it at every terminal point in `conversation/src/turn/executor.ts`: the provider failure path near line 347 (class from the HTTP status: 401 and 403 are `provider_authentication`), the model call deadline near line 528, the general `failTurn` near line 563, and the completion path.\n3. Emit `OperatorPolicyUnavailable` (count 1) from the catch block of `conversation/src/policy/dogwood/operator-policy-decider.ts` beside the existing `operator_policy_error` log line, and from the access policy catch in `access-policy.ts`.\n4. In `infra/lib/control-plane-stack.ts` `addAlarms`, using `createChatticusAlarm` from `infra/lib/alarms.ts`, add for every environment:\n   - `turns-failed-share`: metric math `failed / (failed + completed)` over 15 minutes above 0.5, only when `failed >= 3`.\n   - `provider-authentication-failures`: `TurnsFailed{FailureClass=provider_authentication} >= 1` in 5 minutes.\n   - `operator-policy-unavailable`: `OperatorPolicyUnavailable >= 5` in 5 minutes.\n   All three treat missing data as not breaching.\n5. Document the three alarms and what to do for each in `docs/ARCHITECTURE.md` or a new `docs/PRODUCTION_HEALTH.md`.\n\n## Gherkin\nNew `features/turn_outcome_metrics.feature`, added to `features/cucumber-features.txt`.\n\n```gherkin\nFeature: Every finished turn is counted by outcome\n\n  Scenario: A completed turn is counted as completed\n    Given the model answers \"Done.\"\n    When bot \"Assistant\" completes one turn\n    Then one turn outcome metric \"TurnsCompleted\" was written for the turn\n\n  Scenario: A rejected model key is counted as a provider authentication failure\n    Given the model provider rejects the API key\n    When bot \"Assistant\" runs one turn\n    Then the turn fails\n    And one turn outcome metric \"TurnsFailed\" with failure class \"provider_authentication\" was written\n\n  Scenario: A turn that passes its deadline is counted as a deadline failure\n    Given the model request never answers\n    When bot \"Assistant\" runs one turn past its deadline\n    Then one turn outcome metric \"TurnsFailed\" with failure class \"deadline\" was written\n\n  Scenario: A policy that cannot decide is counted\n    Given the policy history store is unavailable\n    When the bot calls tool \"browse\"\n    Then the call is blocked\n    And one metric \"OperatorPolicyUnavailable\" was written\n```\n\n## Definition of Done\n- The scenarios above pass, and `infra` tests assert the three alarms exist in development, staging and production with the alarm topic as their action.\n- On development, a turn run with a deliberately wrong key (override on a single test invocation, not by changing the stored key) shows `TurnsFailed` with class `provider_authentication` in CloudWatch within 5 minutes. Record the evidence in a comment here. If that cannot be done without the Mac, say so and leave the live check to the alarm proof chore.\n- Deployed to all three environments through the Release workflow if it exists by then, otherwise through the component deploy workflows with every run linked.\n\n## Related\nCovers the alarm part of chatticus-578c69. Per-stage turn events from that issue stay there.\n\nSource: red-team critique of 2026-12-12, https://claude.ai/artifact/XukjLNm1U85baP5vuTUeJx",
+  "type": "story",
+  "status": "open",
+  "priority": 0,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-8e189109-3771-4d4d-a100-1ce850641d27",
+  "labels": [
+    "stream-1",
+    "red-team-2026-12"
+  ],
+  "dependencies": [],
+  "comments": [],
+  "created_at": "2026-12-12T14:57:44.262687Z",
+  "updated_at": "2026-12-12T14:57:44.264244Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-fable-5-2",
+    "name": "Claude"
+  }
+}

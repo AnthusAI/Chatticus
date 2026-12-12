@@ -16,6 +16,21 @@ export const TURN_QUEUE_OLDEST_MESSAGE_SECONDS = 900;
 /** FrontDoor function URL 5xx responses in one period before the alarm fires; a single stray response does not page. */
 export const FRONT_DOOR_5XX_THRESHOLD = 3;
 
+/** How often each environment tests its stored model key. */
+export const MODEL_KEY_PROBE_INTERVAL_MINUTES = 15;
+
+/** The window over which the share of failed turns is judged. */
+export const TURN_FAILURE_SHARE_WINDOW = cdk.Duration.minutes(15);
+
+/** More than this share of finished turns failing raises the alarm. */
+export const TURN_FAILURE_SHARE_THRESHOLD = 0.5;
+
+/** The failed turns a window needs before their share counts, so one failure among two turns does not page. */
+export const TURN_FAILURE_SHARE_MINIMUM_FAILED_TURNS = 3;
+
+/** Policy decisions that could not be made in one period before the alarm fires. */
+export const OPERATOR_POLICY_UNAVAILABLE_THRESHOLD = 5;
+
 export interface ChatticusAlarmTopicProps {
   readonly environmentName: ChatticusCloudEnvironment;
   readonly notificationEmail?: string;

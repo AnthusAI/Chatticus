@@ -1,0 +1,29 @@
+{
+  "id": "chatticus-3937c07d-2c5a-4d82-a80d-eb2389719604",
+  "title": "Operator policy small corrections: denied attempts, ungated tools, access policy coverage, race, note tool",
+  "description": "Severity low, five items.\n1. `operator-policy-decider.ts` line 76 appends after deciding, so denied attempts count toward caps and a bot that keeps retrying stays locked. Decide on purpose and add a scenario.\n2. `gate.ts` line 129 `UNGATED_TOOL_NAMES` lets `task` and `board` skip the authority check and the operator policy, so they have no cap. Document, or give them a cap rule.\n3. The access policy covers only read_channel, post_channel and add_channel_person; `assertMayRemoveChannelPerson` in `acting-user.ts` line 52 is still a hand-written role check.\n4. Read, decide and append are not atomic, so parallel calls can exceed a cap. Use a conditional write or an atomic counter.\n5. `note_to_channel` (`pi/extension.ts` line 17) is not in the schema or the default grant, so it is always blocked in computer turns.\n\nFound by the retroactive review of the Dogwood enforcement (chatticus-a9d9ac); see reviews/2026-12-12-dogwood-retroactive/findings.md in project files.",
+  "type": "task",
+  "status": "open",
+  "priority": 3,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-8e189109-3771-4d4d-a100-1ce850641d27",
+  "labels": [
+    "stream-3",
+    "red-team-2026-12",
+    "dogwood"
+  ],
+  "dependencies": [],
+  "comments": [],
+  "created_at": "2026-12-12T15:01:55.000000Z",
+  "updated_at": "2026-12-12T15:01:55.000000Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-sonnet-5-5",
+    "name": "Claude"
+  }
+}

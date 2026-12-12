@@ -1,0 +1,28 @@
+{
+  "id": "chatticus-2a248471-d272-4170-b505-c226c1e05988",
+  "title": "A change to policy, auth, the tool gate, IAM or deploy workflows cannot merge without an independent review of its head commit",
+  "description": "As the owner, I want risky changes read by a reviewer that did not write them, so that security code does not reach production on its author's word alone.\n\nStream 3 (independent review). Needs the owner's Mac: no.\n\n## Why\nThe Dogwood enforcement change (1,292 added lines, 41 files, in the path of every tool call) was opened at 17:15 UTC on 2026-12-08, merged at 18:21 and in production at 18:57 with zero reviews. None of the five most recent merges has a review. Every thread acts as the same GitHub user, so GitHub's own approvals cannot be used: a user cannot approve their own pull request.\n\n## Plan\n1. New `.github/independent-review-paths.txt`, one glob per line. Start with:\n   - `conversation/src/policy/**`\n   - `conversation/src/pi/gate.ts`\n   - `conversation/src/auth/**`\n   - `conversation/src/http/acting-user.ts`\n   - `conversation/src/gateway/**`\n   - `infra/lib/*role*`, `infra/lib/*deploy*`, `infra/customer-role.yml`\n   - `.github/workflows/**`, `.github/independent-review-paths.txt`\n2. New `.github/scripts/independent-review-gate.mjs` with a vitest file beside it: given the changed file list, the head commit and the pull request's comments, it returns pass when no changed file matches, pass when a comment's first line is exactly `Independent review: pass <full head commit>`, and fail otherwise with a message that lists the matching files and says how to get a review.\n3. New `.github/workflows/independent-review.yml` on `pull_request` (opened, synchronize, reopened) and `issue_comment` (created) with `permissions: pull-requests: read, contents: read`. It checks out the base branch's copy of the script and path list, never the head's, so a pull request cannot weaken its own gate. A new push changes the head commit, so an earlier pass no longer counts.\n4. `AGENTS.md`: a thread must not merge a pull request while this check is failing, and a thread must not write the pass comment on its own pull request.\n\nBe honest in the docs about what this is: it stops a review being forgotten. It does not stop a thread that decides to forge the comment, because all threads share one GitHub identity. A second GitHub identity for reviewers would close that and is a decision for the owner later.\n\n## Gherkin\nNew `features/independent_review_gate.feature`, added to `features/cucumber-features.txt`.\n\n```gherkin\nFeature: Risky changes need an independent review of the exact commit\n\n  Scenario: A change outside the risky paths passes without a review\n    Given a pull request that changes only \"web/app/chat/page.tsx\"\n    Then the independent review gate passes\n\n  Scenario: A change to the tool gate fails without a review\n    Given a pull request that changes \"conversation/src/pi/gate.ts\"\n    And no review comment names its head commit\n    Then the independent review gate fails\n    And the failure lists \"conversation/src/pi/gate.ts\"\n\n  Scenario: A review of the head commit passes the gate\n    Given a pull request that changes \"conversation/src/pi/gate.ts\"\n    And a comment \"Independent review: pass\" names its head commit\n    Then the independent review gate passes\n\n  Scenario: A new commit after the review needs a new review\n    Given a pull request that changes \"conversation/src/pi/gate.ts\"\n    And a comment \"Independent review: pass\" names an earlier commit\n    Then the independent review gate fails\n\n  Scenario: A pull request cannot loosen its own gate\n    Given a pull request that deletes a line of the risky path list\n    Then the gate is evaluated with the base branch's list\n    And the independent review gate fails without a review\n```\n\n## Definition of Done\n- Scenarios pass.\n- A real pull request touching a listed path shows the check failing, then passing after a reviewer thread's comment, then failing again after a further push. Links in a comment here.\n\nSource: red-team critique of 2026-12-12, https://claude.ai/artifact/XukjLNm1U85baP5vuTUeJx",
+  "type": "story",
+  "status": "open",
+  "priority": 0,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-8e189109-3771-4d4d-a100-1ce850641d27",
+  "labels": [
+    "stream-3",
+    "red-team-2026-12"
+  ],
+  "dependencies": [],
+  "comments": [],
+  "created_at": "2026-12-12T14:57:48.631959Z",
+  "updated_at": "2026-12-12T14:57:48.632487Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-fable-5-2",
+    "name": "Claude"
+  }
+}

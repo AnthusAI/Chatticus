@@ -1,0 +1,28 @@
+{
+  "id": "chatticus-d84b1048-4e8e-4f1a-9f11-639d28dc04e0",
+  "title": "One Release workflow takes a commit from green CI through staging and production and reports every component",
+  "description": "As the owner, I want a release to be one run that either went green everywhere or did not, so that \"done\" is something GitHub shows and not something a thread writes.\n\nStream 2 (releases). Needs the owner's Mac: no.\n\n## Why\n- 2026-10-19: a release deployed only production web and was reported done.\n- 2026-12-08: the rollout report linked staging thin turn run 48153106278 as deployed. That run was cancelled with zero jobs. Production was deployed at 20:33 UTC while CI run 48152700412 on the same commit failed at 20:49.\n- Likely cause of the cancelled runs: all staging deploy workflows share concurrency group `deploy-staging`. GitHub keeps one pending run per group, so dispatching four at once cancels the ones still waiting even with `cancel-in-progress: false`. On 2026-12-08 at 18:37 all four staging runs were cancelled together. Sequencing inside one run removes this.\n\n## Plan\n1. Add `workflow_call` (keeping `workflow_dispatch`) to the eight files `.github/workflows/deploy-{controlplane,thinturn,auth,web}-{staging,production}.yml`. Remove the per-file `concurrency` from the called form or it will deadlock inside one caller; the caller holds the group.\n2. New `.github/workflows/release.yml`, `workflow_dispatch` only, with `concurrency: release-main`. It refuses to run unless `github.ref == 'refs/heads/main'`.\n3. Job `require-green-ci`: look up the CI workflow run for `github.sha` through the API and fail unless its conclusion is `success`. A run still in progress is waited for, up to 45 minutes. No bypass input.\n4. Jobs `staging-controlplane`, `staging-thinturn`, `staging-auth`, `staging-web` in sequence with `needs`, then `staging-smoke` calling `.github/workflows/acceptance-smoke-test.yml` with `environment: staging`. Note that the thin turn workflow also redeploys the control plane and web steps; keep the behaviour, do not optimise it in this story.\n5. Jobs `production-*` in the same order, gated on `staging-smoke`, then `production-check`. Until the synthetic turn story lands, `production-check` requests the production web and front door health URLs and invokes the model key probe function; when the synthetic turn exists it invokes that instead. No approval step and no wait timer anywhere.\n6. Job `report` with `if: always()`: writes a table to `$GITHUB_STEP_SUMMARY`, one row per component and one column per environment, each cell the job conclusion, plus the commit. It exits non-zero unless every cell is `success`. Cancelled and skipped are not success.\n7. `AGENTS.md`, new short section \"What a release is\": a release is done only when one Release run on main is green; a thread reports a release by linking that run and nothing else; the four production buttons are for emergencies and a thread that uses one must say so. Update `docs/PROMOTE_TO_MAIN.md` to match.\n8. The development column of the old rule is covered by development deploys already running on every develop commit; the report job reads the latest development deploy conclusions for the merge base and prints them as a third column.\n\n## Gherkin\nNew `features/release_workflow.feature` using the same YAML-reading step style as the existing deployment features (see `features/external_channels_deployment.feature`), added to `features/cucumber-features.txt`.\n\n```gherkin\nFeature: A release is one run that covers every component in order\n\n  Scenario: Production never starts before staging is verified\n    Given the Release workflow\n    Then every production deploy job needs the staging smoke test job\n\n  Scenario: A release refuses a commit without green CI\n    Given the Release workflow\n    Then its first job requires a successful CI run for the released commit\n    And every deploy job needs that job\n\n  Scenario: Every component is deployed to both environments\n    Given the Release workflow\n    Then it deploys \"controlplane\", \"thinturn\", \"auth\" and \"web\" to staging\n    And it deploys \"controlplane\", \"thinturn\", \"auth\" and \"web\" to production\n\n  Scenario: The report fails unless every job succeeded\n    Given the Release workflow\n    Then its report job runs always\n    And its report job fails when any deploy or check job is not successful\n\n  Scenario: A release adds no approval step\n    Given the Release workflow\n    Then no job waits for a reviewer or a timer\n```\n\n## Definition of Done\n- Scenarios pass.\n- One real release has gone through the workflow end to end with a green report, linked in a comment here.\n- `AGENTS.md` and `docs/PROMOTE_TO_MAIN.md` carry the new definition of done.\n\n## Related\nchatticus-b47c1b (release channel, rollout order, rollback path): this story settles the rollout order. Rollback stays there.\n\nSource: red-team critique of 2026-12-12, https://claude.ai/artifact/XukjLNm1U85baP5vuTUeJx",
+  "type": "story",
+  "status": "open",
+  "priority": 0,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-8e189109-3771-4d4d-a100-1ce850641d27",
+  "labels": [
+    "stream-2",
+    "red-team-2026-12"
+  ],
+  "dependencies": [],
+  "comments": [],
+  "created_at": "2026-12-12T14:57:46.650671Z",
+  "updated_at": "2026-12-12T14:57:46.651083Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-fable-5-2",
+    "name": "Claude"
+  }
+}

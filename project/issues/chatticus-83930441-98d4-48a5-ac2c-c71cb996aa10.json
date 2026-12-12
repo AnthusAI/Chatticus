@@ -1,0 +1,28 @@
+{
+  "id": "chatticus-83930441-98d4-48a5-ac2c-c71cb996aa10",
+  "title": "A scheduled probe proves each environment's model key works without spending tokens",
+  "description": "As the owner, I want each environment to test its own model key every 15 minutes, so that an expired or revoked key raises an alarm even when nobody is using the product.\n\nStream 1 (watch production). Needs the owner's Mac: no.\n\n## Why\nThe turn outcome alarm only fires when someone sends a turn. Production had no traffic, so the dead key would still have gone unseen. A probe needs no user and no production test identity.\n\n## Plan\n1. New Lambda entry `conversation/src/lambdas/model-key-probe.ts`. It reads the key fresh from the parameter named by `OPENAI_API_KEY_PARAMETER` on every invocation (never from a cached environment variable), calls `GET https://api.openai.com/v1/models` with a 10 second timeout, and writes embedded metric `ModelKeyProbeSucceeded` with value 1 or 0 in namespace `Chatticus/<environment>`. It logs the HTTP status and OpenAI error code and never the key.\n2. In `infra/lib/control-plane-stack.ts`: the function, an EventBridge rule `rate(15 minutes)`, and a role allowed `ssm:GetParameter` on that one parameter (`openAiApiKeyParameterName` in `infra/lib/environments.ts` line 230) plus its KMS decrypt. Add the function to the list passed to `addAlarms` so it gets the standard error alarm.\n3. Alarm `model-key-probe-failing`: `ModelKeyProbeSucceeded` minimum below 1 for 2 consecutive 15 minute periods, and missing data treated as breaching so a probe that stops running also alarms.\n4. Update `conversation/src/gateway/role-access-manifest.json` and its feature if the role manifest covers every role in the stack.\n\nA schedule that invokes a function is not an always-on process, so the zero idle floor rule in `docs/ROADMAP.md` holds. Cost is about 2,900 short invocations a month per environment.\n\n## Gherkin\nNew `features/model_key_probe.feature`, added to `features/cucumber-features.txt`.\n\n```gherkin\nFeature: The model key probe reports whether the stored key works\n\n  Scenario: A working key reports success\n    Given the model provider accepts the stored key\n    When the model key probe runs\n    Then the probe writes \"ModelKeyProbeSucceeded\" with value 1\n\n  Scenario: A rejected key reports failure and never logs the key\n    Given the model provider rejects the stored key\n    When the model key probe runs\n    Then the probe writes \"ModelKeyProbeSucceeded\" with value 0\n    And no log line of the probe contains the stored key\n\n  Scenario: The probe reads the key again on every run\n    Given the model key probe ran with a rejected key\n    When the stored key is replaced by a working key\n    And the model key probe runs\n    Then the probe writes \"ModelKeyProbeSucceeded\" with value 1\n```\n\n## Definition of Done\n- Scenarios pass; `infra` tests assert the rule, the role's single-parameter scope and the alarm in all three environments.\n- After deploy, the metric shows a data point of 1 in development, staging and production. Links to the deploy runs and a note of the first data point time go in a comment here.\n\n## Related\nchatticus-625c33 (alert before the OpenAI account runs out of credits) can reuse this function later. The expiry warning story in stream 5 adds a second metric to it.\n\nSource: red-team critique of 2026-12-12, https://claude.ai/artifact/XukjLNm1U85baP5vuTUeJx",
+  "type": "story",
+  "status": "open",
+  "priority": 0,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-8e189109-3771-4d4d-a100-1ce850641d27",
+  "labels": [
+    "stream-1",
+    "red-team-2026-12"
+  ],
+  "dependencies": [],
+  "comments": [],
+  "created_at": "2026-12-12T14:57:44.806493Z",
+  "updated_at": "2026-12-12T14:57:44.806845Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-fable-5-2",
+    "name": "Claude"
+  }
+}

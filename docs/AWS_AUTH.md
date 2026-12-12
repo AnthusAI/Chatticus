@@ -60,6 +60,16 @@ Legitimate `AccessKeyId` / `AWS_ACCESS_KEY_ID` references are limited to:
 - Forwarding an existing OIDC session into docker (`web-build-env.ts`)
 - Test fixtures and mocks (`conversation/features-support/`, `conversation/test/`)
 
+## Environment branch restrictions
+
+The deploy roles trust the OIDC subject `repo:AnthusAI/Chatticus:environment:<name>`, so any workflow that
+declares `environment: production` could assume the production role. The GitHub environments therefore allow
+deployments only from one branch: `staging` and `production` from `main`, `development` from `develop`. This is a
+branch restriction, not an approval: no environment has a required reviewer or a wait timer.
+
+Verify from a shell logged in as a repository admin (the check reads settings that need admin access, so it does not
+run in CI): `sh infra/verify-environment-branch-policies.sh`.
+
 ## Rotating the invoke key
 
 The invoke key is one shared value: CloudFront presents it as the

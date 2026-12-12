@@ -1,0 +1,28 @@
+{
+  "id": "chatticus-927ec9c7-b745-47a9-8f36-52fef91ffbdb",
+  "title": "Write the reviewer brief and the rule that starts a reviewer thread",
+  "description": "Stream 3 (independent review). Needs the owner's Mac: no.\n\nThe gate only checks that a review happened. This task defines what the review is and who starts it.\n\n## Plan\n1. New `docs/INDEPENDENT_REVIEW.md`:\n   - **Who.** A separate thread that did not write the change. It receives the pull request link and the repository, and not the author's summary or plan. Proposed: it runs on the strongest available model even though implementation threads run on Sonnet 5.5. That is an exception to the owner's model rule of 2026-10-17, so the coordinator confirms it with him once before relying on it.\n   - **What it reads.** The whole diff, the Gherkin that claims to cover it, and the callers of anything changed.\n   - **What it must answer in writing:** What fails open? What crosses an organization boundary? What untrusted text reaches a decision? What is logged or stored that should not be? What behaviour changed without a scenario? What happens on the first deploy to an environment with old data? What was announced in the description and is not in the diff?\n   - **Verdict.** Either a comment whose first line is `Independent review: pass <full head commit>` followed by what was checked, or `Independent review: changes needed <full head commit>` followed by numbered findings with file and line. Findings are fixed in the pull request or filed in Kanbus with a link; nothing is waved through in prose.\n   - **Limits.** The reviewer does not push to the author's branch and does not merge.\n2. `AGENTS.md`: when a pull request fails the independent review check, the author thread asks the coordinator for a reviewer thread and waits for the comment. Add the same line to the project handoff notes.\n3. `CONTRIBUTING_AGENT.md` is generated from `CONTRIBUTING_AGENT.template.md`; if the rule belongs there, change the template.\n\n## Definition of Done\n- The document exists and `AGENTS.md` points to it.\n- The coordinator has run one reviewer thread from the brief on a real pull request, and the brief was corrected for anything that thread found unclear.\n\nSource: red-team critique of 2026-12-12, https://claude.ai/artifact/XukjLNm1U85baP5vuTUeJx",
+  "type": "task",
+  "status": "open",
+  "priority": 0,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-8e189109-3771-4d4d-a100-1ce850641d27",
+  "labels": [
+    "stream-3",
+    "red-team-2026-12"
+  ],
+  "dependencies": [],
+  "comments": [],
+  "created_at": "2026-12-12T14:57:49.210976Z",
+  "updated_at": "2026-12-12T14:57:49.211415Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-fable-5-2",
+    "name": "Claude"
+  }
+}
