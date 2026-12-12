@@ -541,3 +541,15 @@ describe("Release workflow: one run defines done", () => {
     assert.doesNotMatch(release, /wait-timer|reviewers|approval/i);
   });
 });
+
+describe("staging and production deploys work when called from the Release workflow", () => {
+  it("read the deploy role and budget email from the environment secret or, when a called workflow cannot see it, the environment variable of the same name", () => {
+    for (const environment of ["staging", "production"]) {
+      for (const kind of ["auth", "controlplane", "thinturn", "web"]) {
+        const contents = readFileSync(join(workflowsDir, `deploy-${kind}-${environment}.yml`), "utf8");
+        assert.match(contents, /role-to-assume: \$\{\{ secrets\.AWS_DEPLOY_ROLE_ARN \|\| vars\.AWS_DEPLOY_ROLE_ARN \}\}/, `${kind} ${environment}`);
+        assert.doesNotMatch(contents, /\$\{\{ secrets\.CHATTICUS_BUDGETS_NOTIFICATION_EMAIL \}\}/, `${kind} ${environment}`);
+      }
+    }
+  });
+});
