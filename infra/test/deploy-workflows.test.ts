@@ -553,6 +553,7 @@ describe("staging and production deploys work when called from the Release workf
       }
     }
   });
+});
 
 describe("development deploys wait for CI and board commits deploy nothing", () => {
   const developmentWorkflows = [
