@@ -1,0 +1,29 @@
+{
+  "id": "chatticus-66577868-c4de-4683-b7fb-eb01cd824682",
+  "title": "Treat rule evaluation errors in the operator policy as a denial",
+  "description": "Severity medium, not yet reproduced at runtime. `operator-policy-decider.ts` line 75 uses only `decision.allowed`. `access-policy.ts` line 104 checks `decision.errors`, but the decider never does. In Cedar a forbid rule that errors while evaluating is skipped, so the first permit rule can allow the call: a fail-open path.\n\nProposed fix: deny with the unavailable reason when `decision.errors` is not empty, and add a scenario with a call whose input makes a rule error.\n\n```gherkin\nScenario: A rule that errors does not let the call through\n  Given an operator policy rule that errors for this call\n  When the bot makes the call\n  Then the call is denied as unavailable\n```\n\nFound by the retroactive review of the Dogwood enforcement (chatticus-a9d9ac); see reviews/2026-12-12-dogwood-retroactive/findings.md in project files.",
+  "type": "task",
+  "status": "open",
+  "priority": 1,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-8e189109-3771-4d4d-a100-1ce850641d27",
+  "labels": [
+    "stream-3",
+    "red-team-2026-12",
+    "dogwood"
+  ],
+  "dependencies": [],
+  "comments": [],
+  "created_at": "2026-12-12T15:01:55.000000Z",
+  "updated_at": "2026-12-12T15:01:55.000000Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-sonnet-5-5",
+    "name": "Claude"
+  }
+}

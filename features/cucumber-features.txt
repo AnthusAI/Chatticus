@@ -202,5 +202,6 @@ features/message_erasure.feature
 features/session_rebuild.feature
 features/operator_policy.feature
 features/host_policy_decisions.feature
+features/independent_review_gate.feature
 features/turn_outcome_metrics.feature
 features/model_key_probe.feature

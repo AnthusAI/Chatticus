@@ -1,0 +1,29 @@
+{
+  "id": "chatticus-bb0f141a-1517-4360-a307-96353c50b65c",
+  "title": "Measure and bound the cost of replaying policy history on every tool call",
+  "description": "Severity medium, not measured here because the workspace dependencies cannot be installed in a cloud thread. `operator-policy-decider.ts` lines 108-120 replay every event of the last 24 hours through the WASM engine. `gateway/policy-decision.ts` lines 33-52 build and dispose a new decider for each container call, so every call pays the full replay, and `readSince` has no limit. Cost grows with calls, so a busy bot gets slower and costlier and the policy can time out into denials (10 s timeout in `remote-operator-policy.ts`).\n\nProposed fix: measure with 5,000 events, then keep rolling counters per rule window or snapshot the authorizer state, and cap events read.\n\n```gherkin\nScenario: A decision stays fast for a bot with thousands of recent calls\n  Given the bot has 5000 calls in policy history\n  When the bot makes another call\n  Then the decision completes within 500 milliseconds\n```\n\nFound by the retroactive review of the Dogwood enforcement (chatticus-a9d9ac); see reviews/2026-12-12-dogwood-retroactive/findings.md in project files.",
+  "type": "task",
+  "status": "open",
+  "priority": 1,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-8e189109-3771-4d4d-a100-1ce850641d27",
+  "labels": [
+    "stream-3",
+    "red-team-2026-12",
+    "dogwood"
+  ],
+  "dependencies": [],
+  "comments": [],
+  "created_at": "2026-12-12T15:01:55.000000Z",
+  "updated_at": "2026-12-12T15:01:55.000000Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-sonnet-5-5",
+    "name": "Claude"
+  }
+}

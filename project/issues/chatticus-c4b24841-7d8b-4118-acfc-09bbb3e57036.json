@@ -1,0 +1,29 @@
+{
+  "id": "chatticus-c4b24841-7d8b-4118-acfc-09bbb3e57036",
+  "title": "Build or drop the denial log, owner policy panel and rule-naming approval cards announced on 2026-12-08",
+  "description": "Severity medium. Nothing on develop records denials, shows policy to owners, or names the rule on approval cards (searched `conversation/src` and `web`). They were announced as part of the rollout.\n\nProposed fix: decide with the owner whether each is built or dropped, record the decision in `docs/OPERATOR_POLICY.md`, and file build issues for any kept.\n\nFound by the retroactive review of the Dogwood enforcement (chatticus-a9d9ac); see reviews/2026-12-12-dogwood-retroactive/findings.md in project files.",
+  "type": "task",
+  "status": "open",
+  "priority": 2,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-8e189109-3771-4d4d-a100-1ce850641d27",
+  "labels": [
+    "stream-3",
+    "red-team-2026-12",
+    "dogwood"
+  ],
+  "dependencies": [],
+  "comments": [],
+  "created_at": "2026-12-12T15:01:55.000000Z",
+  "updated_at": "2026-12-12T15:01:55.000000Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-sonnet-5-5",
+    "name": "Claude"
+  }
+}

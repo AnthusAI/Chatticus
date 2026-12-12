@@ -1,0 +1,29 @@
+{
+  "id": "chatticus-57d24a24-0f72-4eca-8d83-4421b09b74a6",
+  "title": "Cap operator policy limits per organization, not only per bot and channel",
+  "description": "Severity medium. `policy-history-store.ts` line 29 keys history by tenant, bot and channel, so each new bot or channel gets a fresh allowance and nothing caps an organization.\n\nProposed fix: also append each event under an organization-wide key and add organization-level cap rules.\n\n```gherkin\nScenario: Two bots cannot each send up to the organization cap\n  Given an organization cap of 20 sends per hour\n  When two bots send 11 messages each within the hour\n  Then the 21st send is denied by an organization rule\n```\n\nFound by the retroactive review of the Dogwood enforcement (chatticus-a9d9ac); see reviews/2026-12-12-dogwood-retroactive/findings.md in project files.",
+  "type": "task",
+  "status": "open",
+  "priority": 2,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-8e189109-3771-4d4d-a100-1ce850641d27",
+  "labels": [
+    "stream-3",
+    "red-team-2026-12",
+    "dogwood"
+  ],
+  "dependencies": [],
+  "comments": [],
+  "created_at": "2026-12-12T15:01:55.000000Z",
+  "updated_at": "2026-12-12T15:01:55.000000Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-sonnet-5-5",
+    "name": "Claude"
+  }
+}
