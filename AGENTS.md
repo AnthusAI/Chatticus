@@ -386,6 +386,10 @@ Do not mark a PR ready and wait. Launch a reviewer against `develop`, treat
 request-changes as blocking, and have a second agent apply fixes. Approval
 from that loop is the merge gate, not a person on the PR.
 
+## Independent review of risky changes
+
+A pull request that touches a path in `.github/independent-review-paths.txt` (policy, tool gate, auth, IAM, deploy roles, workflows) fails the `Independent review` check until a separate reviewer thread comments `Independent review: pass <full head commit>`. When the check fails, ask the coordinator for a reviewer thread and wait for its comment. Never merge while the check is failing, and never write the pass comment on your own pull request. See `docs/INDEPENDENT_REVIEW.md`.
+
 ## Milestones
 
 At every milestone, launch a **sub-agent** whose only job is Kanbus
