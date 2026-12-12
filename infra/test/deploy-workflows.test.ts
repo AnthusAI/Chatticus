@@ -95,9 +95,9 @@ describe("deploy workflow YAML", () => {
     describe(fileName, () => {
       const contents = readFileSync(join(workflowsDir, fileName), "utf8");
 
-      it(expected.pushBranch === null ? "is manual dispatch only, with no push trigger" : "triggers on push to its deploy branch, with workflow_dispatch as a manual fallback", () => {
+      it(expected.pushBranch === null ? "is manual dispatch or a call from the Release workflow only, with no push trigger" : "triggers on push to its deploy branch, with workflow_dispatch as a manual fallback", () => {
         if (expected.pushBranch === null) {
-          assert.match(contents, /^on:\n  workflow_dispatch:\n\npermissions:/m);
+          assert.match(contents, /^on:\n  workflow_dispatch:\n(?:    inputs:\n      run-smoke-test:\n        type: boolean\n        default: true\n)?  workflow_call:\n(?:    inputs:\n      run-smoke-test:\n        type: boolean\n        default: true\n)?\npermissions:/m);
           assert.doesNotMatch(contents, /^  push:/m);
         } else {
           assert.match(
@@ -166,7 +166,7 @@ describe("deploy workflow YAML", () => {
         assert.match(
           contents,
           new RegExp(
-            `\\n  smoke-test:\\n    needs: deploy\\n    permissions:\\n      contents: read\\n      id-token: write\\n    uses: \\./\\.github/workflows/acceptance-smoke-test\\.yml\\n    with:\\n      environment: ${environment}\\n`,
+            `\\n  smoke-test:\\n    needs: deploy\\n${environment === "staging" ? "    if: inputs\\.run-smoke-test\\n" : ""}    permissions:\\n      contents: read\\n      id-token: write\\n    uses: \\./\\.github/workflows/acceptance-smoke-test\\.yml\\n    with:\\n      environment: ${environment}\\n`,
           ),
         );
       });
@@ -476,5 +476,68 @@ describe("computer image tag rule: an environment tag moves only after the serve
       assert.match(contents, /MANUAL_TAG="manual-\$\(date -u/, name);
       assert.match(contents, /docker push "\$\{(ANTHUS_)?REPO\}:\$\{MANUAL_TAG\}"/, name);
     }
+  });
+});
+
+describe("Release workflow: one run defines done", () => {
+  const release = readFileSync(join(workflowsDir, "release.yml"), "utf8");
+  const components = ["controlplane", "thinturn", "auth", "web"];
+
+  function jobBlock(jobName: string): string {
+    const start = release.indexOf(`\n  ${jobName}:\n`);
+    assert.ok(start >= 0, `${jobName} job exists`);
+    const next = release.slice(start + 1).search(/\n  [a-z-]+:\n/);
+    return release.slice(start, next < 0 ? undefined : start + 1 + next);
+  }
+
+  it("is started by hand only and queues behind itself", () => {
+    assert.match(release, /^on:\n  workflow_dispatch:\n\npermissions:/m);
+    assert.match(release, /^concurrency:\n  group: release-main\n  cancel-in-progress: false\n/m);
+  });
+
+  it("refuses to run from any branch but main", () => {
+    assert.match(jobBlock("require-green-ci"), /refs\/heads\/main/);
+  });
+
+  it("requires green CI for the released commit before any deploy job", () => {
+    assert.match(jobBlock("require-green-ci"), /workflows\/ci\.yml\/runs\?head_sha=/);
+    assert.match(jobBlock("staging-controlplane"), /needs: require-green-ci/);
+  });
+
+  it("deploys every component to staging and to production", () => {
+    for (const environment of ["staging", "production"]) {
+      for (const component of components) {
+        assert.match(jobBlock(`${environment}-${component}`), new RegExp(`uses: \\./\\.github/workflows/deploy-${component}-${environment}\\.yml`));
+      }
+    }
+  });
+
+  it("never starts production before the staging smoke test passed", () => {
+    assert.match(jobBlock("staging-smoke"), /needs: staging-web/);
+    assert.match(jobBlock("production-controlplane"), /needs: staging-smoke/);
+  });
+
+  it("runs the staging smoke test once, in the release, not once per component", () => {
+    for (const component of ["controlplane", "thinturn", "web"]) {
+      assert.match(jobBlock(`staging-${component}`), /run-smoke-test: false/);
+    }
+  });
+
+  it("checks the live production site after the last production deploy", () => {
+    assert.match(jobBlock("production-check"), /needs: production-web/);
+  });
+
+  it("reports always, covers every job, and fails unless every job succeeded", () => {
+    const report = jobBlock("report");
+    assert.match(report, /if: always\(\)/);
+    for (const job of ["require-green-ci", "staging-smoke", "production-check", ...["staging", "production"].flatMap((environment) => components.map((component) => `${environment}-${component}`))]) {
+      assert.match(report, new RegExp(`- ${job}\\n`), job);
+    }
+    assert.match(report, /\.result != "success"/);
+    assert.match(report, /exit 1/);
+  });
+
+  it("adds no approval step and no wait timer", () => {
+    assert.doesNotMatch(release, /wait-timer|reviewers|approval/i);
   });
 });
