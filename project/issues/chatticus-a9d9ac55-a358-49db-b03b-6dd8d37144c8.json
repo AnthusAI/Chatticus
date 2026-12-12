@@ -1,0 +1,33 @@
+{
+  "id": "chatticus-a9d9ac55-a358-49db-b03b-6dd8d37144c8",
+  "title": "Independently review the Dogwood enforcement that is already in production",
+  "description": "Stream 3 (independent review). Needs the owner's Mac: no. Read and report; fixes are filed as their own issues.\n\nThe enforcement merged on 2026-12-08 was never reviewed. Run the reviewer brief on it as it stands on develop: `conversation/src/policy/dogwood/**`, `conversation/src/pi/gate.ts`, `conversation/src/gateway/policy-decision.ts`, `conversation/src/turn/executor.ts` (the decider wiring near lines 362 to 379), `conversation/src/http/acting-user.ts`, `features/operator_policy.feature`, `features/host_policy_decisions.feature`.\n\n## Start from these observations in the critique, and confirm or refute each\n1. `run_terminal` has no operator rule while the computer's security group allows all outbound traffic (`infra/lib/computer-stack.ts` line 147). `docs/THREAT_MODEL.md` says egress is an approval-class action.\n2. Rate caps are scoped per bot and channel (`policy-history-store.ts` partition key), so nothing caps an organization.\n3. `decide` appends the event before it looks at the verdict (`operator-policy-decider.ts`), so denied attempts count toward the cap.\n4. `tool-action-schema.ts` stores `run_terminal` commands up to 1,000 characters in policy history for two days. The design said ids and enumerated values only.\n5. Each turn replays up to 24 hours of history through the WASM engine; measure the cost for a bot with a few thousand events.\n6. `UNGATED_TOOL_NAMES` in `gate.ts` lets the task and board tools skip both the authority check and the operator policy.\n7. The access policy covers `read_channel`, `post_channel` and `add_channel_person` only.\n8. Denial recording, the owner policy panel and approval cards naming their rule were announced on 2026-12-08 and are not on develop. Either file them or record that they are dropped.\n9. A tool missing from `DOGWOOD_TOOL_INPUT_FIELDS` is denied. List every tool the model can be given and confirm each is either listed or deliberately ungated.\n\n## Definition of Done\n- A findings comment on this issue, each finding with file, line, severity and a proposed fix.\n- One Kanbus issue per finding worth fixing, linked from here, each with Gherkin where it changes behaviour.\n- The owner gets a five line summary through the coordinator.\n\nSource: red-team critique of 2026-12-12, https://claude.ai/artifact/XukjLNm1U85baP5vuTUeJx",
+  "type": "task",
+  "status": "open",
+  "priority": 1,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-8e189109-3771-4d4d-a100-1ce850641d27",
+  "labels": [
+    "stream-3",
+    "red-team-2026-12"
+  ],
+  "dependencies": [
+    {
+      "target": "chatticus-927ec9c7-b745-47a9-8f36-52fef91ffbdb",
+      "type": "blocked-by"
+    }
+  ],
+  "comments": [],
+  "created_at": "2026-12-12T14:57:49.757948Z",
+  "updated_at": "2026-12-12T14:58:15.786605Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-fable-5-2",
+    "name": "Claude"
+  }
+}

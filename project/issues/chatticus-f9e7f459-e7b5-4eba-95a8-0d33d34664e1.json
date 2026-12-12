@@ -1,0 +1,28 @@
+{
+  "id": "chatticus-f9e7f459-e7b5-4eba-95a8-0d33d34664e1",
+  "title": "The behaviour suite fails about four runs in ten on 20 second step timeouts",
+  "description": "Stream 4 (CI). Needs the owner's Mac: no.\n\n## What happens\nFive of the last twelve CI runs up to 2026-12-11 failed in the `Cucumber features` step, each on one or two steps hitting the 20 second default (`conversation/features-support/hooks.ts` line 13). The suite is 2,438 scenarios and 53,536 steps and takes about 29 minutes with `parallel: 4` (`conversation/cucumber.mjs`).\n\n| Run | Scenario that timed out |\n| --- | --- |\n| 48152700412 (main, 2026-12-08) | `features/computer_ecs_host_starter.feature:18`, step \"development ThinTurn ComputerWorker is wired for ECS host start\", plus one more |\n| 48371491999 (develop, 2026-12-09) | `features/session_rebuild.feature:49`, step \"bot Assistant completes one turn\" |\n| 48744340856 (pull request, 2026-12-11) | `features/session_rebuild.feature:49`, same step |\n| earlier, chatticus-eb1841 | `features/shared_channels.feature:33`, `features/computer_action_handoff.feature:135` |\n\nFour different scenarios means the cause is load on the runner, not one wrong scenario. The cost is real: red is now read as noise, and production was deployed from a commit whose CI was failing.\n\n## Suspects, in the order to check\n1. `conversation/features-support/steps/computer-starter.steps.ts` line 111 spawns `tsx` to synthesize the infra IAM harness inside a step, with a 64 MB output buffer. On a 4 core runner with four workers and a moto container, a cold `tsx` plus CDK synth can pass 20 seconds. Synthesize once per worker in a `BeforeAll`, or read a harness file produced by a step before the suite starts.\n2. `features/session_rebuild.feature:49` posts 198 messages one at a time before the turn. Find where the time goes (the posts or the rebuild) and fix that, for example a step that writes the 198 records through the store in one batch.\n3. Four workers share one moto process. Check for a single slow moto call under contention.\n\n## Plan\n1. Measure first. Run the suite on a CI runner with the JSON formatter, and attach the 30 slowest steps and their durations to this issue. Do not guess.\n2. Fix the causes found. Do not raise the global timeout. A per-step timeout on a step that is honestly long (a synth) is acceptable only after the step has been made as cheap as it can be, and only with a comment in this issue saying why.\n3. Never skip, tag out or quarantine a scenario.\n4. Add `.github/workflows/suite-stability.yml`, `workflow_dispatch` only: runs the behaviour suite 20 times as a matrix on the chosen ref and reports how many passed.\n\n## Regression scenario\nThe fix for suspect 1 is structural, so guard it in `features/` only if it is observable behaviour; otherwise a vitest guard that the starter step file spawns no process inside a step is the right home. Say which you chose.\n\n## Definition of Done\n- The stability workflow shows 20 of 20 on develop's head, linked here.\n- The measured slowest-steps list before and after is in a comment.\n- chatticus-eb1841 is closed as covered, with its blocked-by edges removed.\n\nSource: red-team critique of 2026-12-12, https://claude.ai/artifact/XukjLNm1U85baP5vuTUeJx",
+  "type": "bug",
+  "status": "open",
+  "priority": 0,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-8e189109-3771-4d4d-a100-1ce850641d27",
+  "labels": [
+    "stream-4",
+    "red-team-2026-12"
+  ],
+  "dependencies": [],
+  "comments": [],
+  "created_at": "2026-12-12T14:57:50.335267Z",
+  "updated_at": "2026-12-12T14:57:50.335653Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-fable-5-2",
+    "name": "Claude"
+  }
+}

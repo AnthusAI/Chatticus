@@ -1,0 +1,28 @@
+{
+  "id": "chatticus-3a40d308-28a4-48be-87db-eebb634a53d5",
+  "title": "A rotated model key is picked up without restarting functions",
+  "description": "As the operator, I want a new model key to take effect within minutes of being stored, so that a rotation is one parameter write and not a forced restart of production functions.\n\nStream 5 (model keys). Needs the owner's Mac: no.\n\n## Why\n`resolveOpenAiApiKey` in `conversation/src/lambdas/openai-key.ts` reads the parameter once at cold start and returns early whenever `OPENAI_API_KEY` is already set. A warm function keeps a dead key until something forces a cold start. On 2026-12-10 that meant editing the environment variables of production functions by hand.\n\n## Plan\n1. In `conversation/src/lambdas/openai-key.ts`, replace read-once with a small holder: the value, when it was read, and a refresh that re-reads the parameter. `currentOpenAiApiKey()` returns the held value and refreshes when it is older than 5 minutes. Local runs with `OPENAI_API_KEY` set and no parameter named behave as today.\n2. Callers that hand the key to pi-ai (`conversation/src/turn/openai-models.ts`, `conversation/src/lambdas/front-door-composition.ts`, `conversation/src/runtime/site-hosted-chat.ts`) take the key from the holder per request instead of from the process environment at start.\n3. On a provider 401 or 403, refresh immediately and retry that model request once. If the refreshed key is the same value, do not retry. The second failure fails the turn as today.\n4. No dual path: remove the read-once function, do not keep both.\n\n## Gherkin\nNew `features/model_key_rotation.feature`, added to `features/cucumber-features.txt`.\n\n```gherkin\nFeature: A stored model key is picked up without a restart\n\n  Scenario: A turn after a rotation uses the new key\n    Given the stored model key is \"first\"\n    And bot \"Assistant\" completed one turn with key \"first\"\n    When the stored model key becomes \"second\"\n    And 5 minutes pass\n    And bot \"Assistant\" completes one turn\n    Then the model provider saw key \"second\"\n\n  Scenario: A rejected key is re-read at once and the turn still answers\n    Given the stored model key is \"first\"\n    And bot \"Assistant\" completed one turn with key \"first\"\n    When the stored model key becomes \"second\"\n    And the model provider now rejects key \"first\"\n    And bot \"Assistant\" completes one turn\n    Then the model provider saw key \"first\" rejected and then key \"second\"\n    And the turn is completed\n\n  Scenario: A key that is still rejected after re-reading fails the turn once\n    Given the model provider rejects the stored model key\n    When bot \"Assistant\" runs one turn\n    Then the turn fails with the provider authentication reason\n    And the model provider was asked at most twice\n```\n\n## Definition of Done\n- Scenarios pass.\n- On development, storing a different valid key is picked up by a warm function with no configuration change. Evidence in a comment here; if this needs the Mac to store the second key, pair it with the per-environment keys task.\n- `docs/MODEL_KEY_ROTATION.md` no longer lists a restart step.\n\nSource: red-team critique of 2026-12-12, https://claude.ai/artifact/XukjLNm1U85baP5vuTUeJx",
+  "type": "story",
+  "status": "open",
+  "priority": 1,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-8e189109-3771-4d4d-a100-1ce850641d27",
+  "labels": [
+    "stream-5",
+    "red-team-2026-12"
+  ],
+  "dependencies": [],
+  "comments": [],
+  "created_at": "2026-12-12T14:57:52.280515Z",
+  "updated_at": "2026-12-12T14:57:52.280928Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-fable-5-2",
+    "name": "Claude"
+  }
+}

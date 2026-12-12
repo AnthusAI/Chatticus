@@ -1,0 +1,33 @@
+{
+  "id": "chatticus-b443da82-4fd8-4505-87bc-8b3c713bccc5",
+  "title": "Development deploys start only after CI passes on that commit, and board commits deploy nothing",
+  "description": "Stream 2 (releases). Needs the owner's Mac: no. Blocked by the flake fix in stream 4, because gating on a suite that fails four runs in ten would stall development.\n\n## Why\nThe six development workflows (`deploy-{auth,controlplane,mail,thinturn,web}-development.yml`, `build-computer-image-development.yml`) start on every push to develop, in parallel with CI. A red commit is already deployed by the time CI says so. Board commits (`pm:` subjects touching only `project/`) are about a third of develop's history and each one redeploys development and spends a 29 minute CI run.\n\n## Plan\n1. Change the trigger of the six development workflows from `push` on develop to `workflow_run` of `CI`, `types: [completed]`, `branches: [develop]`, with a job-level `if` on `conclusion == 'success'`. Check out `github.event.workflow_run.head_sha`. Keep `workflow_dispatch`.\n2. In `.github/workflows/ci.yml`, add `paths-ignore: ['project/**']` to both the `push` and `pull_request` triggers, so a board-only commit runs no CI and therefore no deploy. Confirm `semantic-release.yml` is unaffected: it reacts to CI on main, and board commits go to develop only.\n3. Extend the deployment feature that reads workflow YAML with the scenarios below.\n\n```gherkin\nFeature: Development is deployed only from commits that passed CI\n\n  Scenario: A development deploy waits for CI\n    Given the development deploy workflows\n    Then each one is triggered by a completed CI run on develop\n    And each one deploys only when that run succeeded\n    And each one checks out the commit CI tested\n\n  Scenario: A board-only commit runs nothing\n    Given the CI workflow\n    Then it ignores commits that change only the project directory\n```\n\n## Definition of Done\n- Scenarios pass.\n- A product commit on develop shows CI finishing before any development deploy starts, and a `pm:` commit shows no CI and no deploy run. Both linked in a comment here.\n\nSource: red-team critique of 2026-12-12, https://claude.ai/artifact/XukjLNm1U85baP5vuTUeJx",
+  "type": "task",
+  "status": "open",
+  "priority": 1,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-8e189109-3771-4d4d-a100-1ce850641d27",
+  "labels": [
+    "stream-2",
+    "red-team-2026-12"
+  ],
+  "dependencies": [
+    {
+      "target": "chatticus-f9e7f459-e7b5-4eba-95a8-0d33d34664e1",
+      "type": "blocked-by"
+    }
+  ],
+  "comments": [],
+  "created_at": "2026-12-12T14:57:47.233411Z",
+  "updated_at": "2026-12-12T14:58:14.348561Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-fable-5-2",
+    "name": "Claude"
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "id": "chatticus-d433a078-8f9d-4b51-877f-576c17f11b1f",
+  "title": "A synthetic organization takes a real turn on production every 30 minutes",
+  "description": "As the owner, I want a real message sent and answered on production on a schedule, so that \"production works\" is a fact a machine checked in the last half hour.\n\nStream 1 (watch production). Needs the owner's Mac: yes, once, to create the canary organization and user in production and store its credentials.\n\n## Constraint that shapes this\nThe integration test principal is refused in production on purpose (`conversation/src/auth/integration-test.ts` lines 80 and 310, `infra/lib/control-plane-stack.ts` line 285). Do not change that. The canary signs in the way a person does.\n\n## Plan\n1. A dedicated production organization named for the canary, with one member, one bot and one channel, a spend ceiling of 5 USD a month, and no computer. Created with the existing organization and members CLI on the owner's Mac. The member's sign-in secret is generated on the Mac and written straight to an SSM SecureString under `/chatticus/production/canary/` without being printed.\n2. New Lambda entry `conversation/src/lambdas/synthetic-turn.ts`, reusing `conversation/src/acceptance/http-client.ts`: sign in through Cognito, post one short message addressed to the bot through the public front door, follow the turn stream to `turn.completed`, and write embedded metric `SyntheticTurnSucceeded` 1 or 0 with the failure reason as a property.\n3. EventBridge rule `rate(30 minutes)` in production only. The same function exists in development and staging without a schedule, so the Release workflow can invoke it as a check.\n4. Alarm `synthetic-turn-failing`: below 1 for 2 consecutive periods, missing data breaching.\n5. The canary channel must not grow without bound: each run erases its previous message through the existing erasure path, or the function posts to a fresh channel and removes the old one. Pick whichever the record model makes simpler and say which in a comment.\n6. Add a section to `docs/THREAT_MODEL.md`: what the canary credential can reach (its own organization only) and how to revoke it.\n\n## Gherkin\nNew `features/synthetic_turn.feature`, added to `features/cucumber-features.txt`.\n\n```gherkin\nFeature: A synthetic turn proves the whole path from sign-in to answer\n\n  Scenario: The synthetic turn succeeds when the bot answers\n    Given the canary organization exists with its bot and channel\n    And the model answers \"pong\"\n    When the synthetic turn runs\n    Then it writes \"SyntheticTurnSucceeded\" with value 1\n\n  Scenario: The synthetic turn fails when the turn fails\n    Given the canary organization exists with its bot and channel\n    And the model provider rejects the API key\n    When the synthetic turn runs\n    Then it writes \"SyntheticTurnSucceeded\" with value 0\n    And the failure reason names the turn's failure\n\n  Scenario: The canary can reach nothing outside its own organization\n    Given the canary organization and organization \"anthus\" both exist\n    When the canary member reads a channel of organization \"anthus\"\n    Then the request is refused\n\n  Scenario: The canary channel does not grow\n    Given the synthetic turn has run 3 times\n    Then the canary channel holds at most one exchange\n```\n\n## Definition of Done\n- Scenarios pass and `infra` tests assert the schedule exists only in production.\n- The canary organization exists in production and the alarm shows OK after two scheduled runs. Evidence in a comment here.\n- The Release workflow (stream 2) invokes the function as its production check once both exist.\n\n## Mac steps (for the Remote Control session)\nCreate the organization, member, bot and channel in production with the CLI; set the 5 USD ceiling; store the credential in SSM without printing it; run the function once by hand and report the metric value.\n\nSource: red-team critique of 2026-12-12, https://claude.ai/artifact/XukjLNm1U85baP5vuTUeJx",
+  "type": "story",
+  "status": "open",
+  "priority": 1,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-8e189109-3771-4d4d-a100-1ce850641d27",
+  "labels": [
+    "stream-1",
+    "red-team-2026-12"
+  ],
+  "dependencies": [
+    {
+      "target": "chatticus-cedee51c-451c-4a24-bebd-24e92e44bc52",
+      "type": "blocked-by"
+    }
+  ],
+  "comments": [],
+  "created_at": "2026-12-12T14:57:45.351062Z",
+  "updated_at": "2026-12-12T14:58:13.567495Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-fable-5-2",
+    "name": "Claude"
+  }
+}
