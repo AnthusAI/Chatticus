@@ -6,6 +6,7 @@ import {
 	type PolicyHistoryStore,
 } from "./policy-history-store.ts";
 import { actionIdentifierOfTool, buildToolActionSchema, loggedInputOfCall, type OperatorFacts, operatorContextOf, POLICY_NAMESPACE } from "./tool-action-schema.ts";
+import { recordOperatorPolicyUnavailableMetric } from "../../turn/turn-outcome-metric.ts";
 
 /** The answer of the operator policy for one tool call. */
 export type OperatorPolicyVerdict =
@@ -87,6 +88,7 @@ export class OperatorPolicyDecider {
 		} catch (error) {
 			if (isDogwoodTrap(error)) markDogwoodModuleTrapped();
 			console.error(JSON.stringify({ event: "operator_policy_error", turn_id: this.dependencies.turnId, error: String(error) }));
+			recordOperatorPolicyUnavailableMetric();
 			return { allowed: false, reason: POLICY_UNAVAILABLE_REASON, ruleIdentifiers: [] };
 		}
 	}

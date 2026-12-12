@@ -79,6 +79,14 @@ current head (for example `v0.43.1` on e68b5f4f, "last Python release"). Then th
 analyzer sees only develop's commits since the baseline and proposes v0.44.0. Also
 note the release job will commit a large generated `CHANGELOG.md` to `main`.
 
+## 3a. Releases are one workflow run
+
+This document describes the 2026-10 promotion plan. The standing rule is now in
+`AGENTS.md` under "What a release is": a release is one green `release.yml` run on
+`main`, covering every component in staging and production in order. The
+individual deploy workflows remain as emergency buttons and also run as the
+Release workflow's building blocks.
+
 ## 4. What a push to main triggers
 
 All of these are `on: push: branches: [main]` plus `workflow_dispatch`, taken from

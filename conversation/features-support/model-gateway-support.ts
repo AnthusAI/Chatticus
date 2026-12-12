@@ -62,7 +62,7 @@ export function modelGatewayFor(world: ChatticusWorld): ModelGatewayDependencies
 			get baseUrl() {
 				return scenario.vendor?.baseUrl ?? "http://127.0.0.1:1/v1";
 			},
-			apiKey: SCENARIO_VENDOR_KEY,
+			apiKey: () => SCENARIO_VENDOR_KEY,
 			fetch: (input, init) => fetch(input, init),
 		},
 		log: (event) => {

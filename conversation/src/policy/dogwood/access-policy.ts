@@ -1,6 +1,7 @@
 import type { Principal } from "../../auth/principal.ts";
 import type { Channel } from "../../domain/channels.ts";
 import { loadDogwoodModule } from "./dogwood-module.ts";
+import { recordOperatorPolicyUnavailableMetric } from "../../turn/turn-outcome-metric.ts";
 
 /** The actions the access policy decides, all on a channel. */
 export type ChannelAccessAction = "read_channel" | "post_channel" | "add_channel_person";
@@ -105,6 +106,7 @@ export function decideActorChannelAccess(actor: AccessActor, channel: Channel, a
 		};
 	} catch (error) {
 		console.error(JSON.stringify({ event: "access_policy_error", error: String(error) }));
+		recordOperatorPolicyUnavailableMetric();
 		return { allowed: false, decidingRules: [], unavailable: true };
 	}
 }
