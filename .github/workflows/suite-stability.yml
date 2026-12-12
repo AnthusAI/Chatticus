@@ -1,0 +1,57 @@
+name: Suite stability
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or commit to run the behaviour suite on
+        required: false
+        default: develop
+
+permissions:
+  contents: read
+
+jobs:
+  repeat:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        repetition: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+    env:
+      MOTO_IMAGE: motoserver/moto:5.2.3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - uses: ./.github/actions/start-moto
+
+      - name: Install
+        run: npm ci
+
+      - name: Cucumber features, whole suite, repetition ${{ matrix.repetition }} of 20
+        working-directory: conversation
+        env:
+          CHATTICUS_TEST_AWS_ENDPOINT: http://127.0.0.1:5555
+        run: npm run test:features
+
+  report:
+    needs: repeat
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report how many repetitions passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?per_page=100" \
+            --jq '[.jobs[] | select(.name | startswith("repeat")) | select(.conclusion == "success")] | length')
+          echo "### Suite stability: ${passed} of 20 repetitions passed on ${{ inputs.ref }}" >> "$GITHUB_STEP_SUMMARY"
+          [ "$passed" = "20" ]

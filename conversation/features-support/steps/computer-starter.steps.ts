@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { Given, Then, When } from "@cucumber/cucumber";
+import { BeforeAll, Given, Then, When } from "@cucumber/cucumber";
 import {
 	hostStarterFromEnvironment,
 	NoOpHostStarter,
@@ -108,11 +108,25 @@ Then("no cross-account AssumeRole was attempted", function (this: ChatticusWorld
 	assert.deepEqual(starterState(this).assumeRole.calls, []);
 });
 
+let synthesizedStarterOfThisWorker: Promise<NonNullable<StarterScenarioState["synthesizedStarter"]>> | null = null;
+
+function synthesizeStarterOncePerWorker(): Promise<NonNullable<StarterScenarioState["synthesizedStarter"]>> {
+	synthesizedStarterOfThisWorker ??= execFileAsync(TSX_PATH, [IAM_HARNESS_PATH], { cwd: INFRA_DIRECTORY, maxBuffer: 64 * 1024 * 1024 }).then(
+		({ stdout }) => {
+			const harnessLine = stdout.split("\n").find((line) => line.startsWith('{"statements"'));
+			assert.ok(harnessLine, "The infra harness printed no synthesized IAM statements.");
+			return JSON.parse(harnessLine);
+		},
+	);
+	return synthesizedStarterOfThisWorker;
+}
+
+BeforeAll({ timeout: 120_000 }, async function () {
+	await synthesizeStarterOncePerWorker();
+});
+
 Given("development ThinTurn ComputerWorker is wired for ECS host start", async function (this: ChatticusWorld) {
-	const { stdout } = await execFileAsync(TSX_PATH, [IAM_HARNESS_PATH], { cwd: INFRA_DIRECTORY, maxBuffer: 64 * 1024 * 1024 });
-	const harnessLine = stdout.split("\n").find((line) => line.startsWith('{"statements"'));
-	assert.ok(harnessLine, "The infra harness printed no synthesized IAM statements.");
-	starterState(this).synthesizedStarter = JSON.parse(harnessLine);
+	starterState(this).synthesizedStarter = await synthesizeStarterOncePerWorker();
 });
 
 function starterStatements(world: ChatticusWorld): Array<Record<string, any>> {
