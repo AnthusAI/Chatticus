@@ -15,7 +15,7 @@ import { createOpenAiModels, DEFAULT_TURN_MODEL } from "../turn/openai-models.ts
 import { SqsComputerStartQueue, SqsErasureQueue, SqsRunVisibility, SqsTurnProbeQueue, SqsTurnRunQueue } from "../turn/sqs-queues.ts";
 import type { ExecutorDeps, TurnExecutionJob } from "../turn/types.ts";
 import { replyDeliveryRecorderOrNothing } from "./channels-composition.ts";
-import { resolveOpenAiApiKey } from "./openai-key.ts";
+import { ensureFreshOpenAiApiKey } from "./openai-key.ts";
 
 type SqsRecord = { readonly body: string; readonly receiptHandle: string };
 
@@ -39,8 +39,8 @@ let cachedSqs: SQSClient | null = null;
 let cachedEvents: EventBridgeClient | null = null;
 
 async function executorDeps(): Promise<SharedDeps> {
+	await ensureFreshOpenAiApiKey();
 	if (cachedDeps !== null) return cachedDeps;
-	await resolveOpenAiApiKey();
 	const client = new DynamoDBClient({});
 	const sqs = new SQSClient({});
 	cachedSqs = sqs;

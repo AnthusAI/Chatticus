@@ -16,7 +16,7 @@ import type { ComputerHandoffDependencies } from "../turn/park.ts";
 import { handleProbe, type ProbeDependencies } from "../turn/probes.ts";
 import type { TurnProbeMessage } from "../domain/turn-admission.ts";
 import { defaultVendorPriceBook } from "../ledger/vendor-prices.ts";
-import { resolveOpenAiApiKey, type ParameterReader } from "../lambdas/openai-key.ts";
+import { ensureFreshOpenAiApiKey, type ParameterReader } from "../lambdas/openai-key.ts";
 import { createEmbeddedChatApp, type EmbeddedChatAppDependencies } from "../http/embedded-chat-app.ts";
 
 export type SiteHostedChatResources = {
@@ -176,11 +176,9 @@ export function createSiteHostedRunHandler(
 	const resources = siteHostedChatResourcesFromEnvironment(environment);
 	let dependencies: Omit<ExecutorDeps, "runVisibility" | "remainingMilliseconds"> | undefined;
 	const getDependencies = async () => {
+		if (resources.openAiApiKeyParameter) environment.OPENAI_API_KEY_PARAMETER = resources.openAiApiKeyParameter;
+		await ensureFreshOpenAiApiKey(environment, clients.parameters);
 		if (dependencies) return dependencies;
-		if (environment.OPENAI_API_KEY === undefined || environment.OPENAI_API_KEY === "") {
-			if (resources.openAiApiKeyParameter) environment.OPENAI_API_KEY_PARAMETER = resources.openAiApiKeyParameter;
-			await resolveOpenAiApiKey(environment, clients.parameters);
-		}
 		if (!environment.OPENAI_API_KEY) throw new Error("An OpenAI API key is required by the hosted chat worker.");
 		const messaging = new DynamoMessagingStore(clients.dynamo, resources.messagingTableName);
 		dependencies = {

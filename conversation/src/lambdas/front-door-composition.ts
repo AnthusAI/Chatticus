@@ -36,7 +36,7 @@ import { ModelUserUnderstanding } from "../voice/understanding.ts";
 import type { EventPutter } from "../channels/eventbridge-publisher.ts";
 import { ChannelsRuntimeHolder, composeChannelsRuntime } from "./channels-composition.ts";
 import { composeMessageDependencies } from "./message-dependencies.ts";
-import { resolveOpenAiApiKey, type ParameterReader } from "./openai-key.ts";
+import { refreshOpenAiApiKey, type ParameterReader } from "./openai-key.ts";
 
 /** The AWS clients the front door is composed from; tests inject fakes or emulator-backed clients. */
 export type FrontDoorAwsClients = {
@@ -170,7 +170,7 @@ export async function composeFrontDoorApp(
 	const [invokeKey = ""] = await invokeKeys();
 	const operatorKey = await requiredParameter(clients.parameters, requiredIn(environment, "CHATTICUS_OPERATOR_KEY_PARAMETER_NAME"));
 	const deploymentAwsAccountId = deploymentAwsAccountIdFrom(environment);
-	await resolveOpenAiApiKey(environment, clients.parameters);
+	await refreshOpenAiApiKey(environment, clients.parameters);
 	const userPoolId = await requiredParameter(clients.parameters, requiredIn(environment, "CHATTICUS_COGNITO_USER_POOL_ID_PARAMETER"));
 	const clientId = await requiredParameter(clients.parameters, requiredIn(environment, "CHATTICUS_COGNITO_APP_CLIENT_ID_PARAMETER"));
 	const integrationTest = await loadIntegrationTestAuthConfig({
@@ -206,7 +206,8 @@ export async function composeFrontDoorApp(
 					turns: new DynamoTurnControlStore(client, messagingTableName),
 					upstream: {
 						baseUrl: environment["CHATTICUS_MODEL_GATEWAY_UPSTREAM_URL"] || DEFAULT_MODEL_GATEWAY_UPSTREAM_URL,
-						apiKey: requiredIn(environment, "OPENAI_API_KEY"),
+						apiKey: () => requiredIn(environment, "OPENAI_API_KEY"),
+						refreshApiKey: () => refreshOpenAiApiKey(environment, clients.parameters),
 						fetch: (input, init) => fetch(input, init),
 					},
 					log: (event) => console.log(JSON.stringify({ component: "model-gateway", ...event })),
