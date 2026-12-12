@@ -20,7 +20,7 @@ All threads act as one GitHub user, so a thread that decides to forge the pass c
 
 ## The reviewer
 
-- **Who.** A separate thread that did not write the change. It receives the pull request link and the repository, not the author's summary or plan. It runs on the strongest available model, where the owner has agreed to that exception to the Sonnet 5.5 rule for implementation threads.
+- **Who.** A separate thread that did not write the change. It receives the pull request link and the repository, not the author's summary or plan. It runs on the strongest available model, The owner agreed on 2026-12-12 to this exception to the Sonnet 5.5 rule, which still applies to implementation threads.
 - **Who starts it.** When the check fails, the author thread asks the coordinator for a reviewer thread and waits for the comment. It does not review its own work.
 - **What it reads.** The whole diff, the Gherkin that claims to cover it, and the callers of anything changed.
 - **Questions it must answer in writing.**
