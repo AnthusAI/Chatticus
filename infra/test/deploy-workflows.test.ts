@@ -513,6 +513,14 @@ describe("Release workflow: one run defines done", () => {
     }
   });
 
+  it("passes secrets to every called deploy workflow, so each can read its environment secrets", () => {
+    for (const environment of ["staging", "production"]) {
+      for (const component of components) {
+        assert.match(jobBlock(`${environment}-${component}`), /\n    secrets: inherit\n/, `${environment}-${component}`);
+      }
+    }
+  });
+
   it("never starts production before the staging smoke test passed", () => {
     assert.match(jobBlock("staging-smoke"), /needs: staging-web/);
     assert.match(jobBlock("production-controlplane"), /needs: staging-smoke/);
