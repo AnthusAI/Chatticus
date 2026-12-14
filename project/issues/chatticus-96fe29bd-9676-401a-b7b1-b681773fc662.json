@@ -13,16 +13,29 @@
     "red-team-2026-12"
   ],
   "dependencies": [],
-  "comments": [],
+  "comments": [
+    {
+      "id": "2d11cba1-22f1-4503-b340-0797762c7665",
+      "author": "home",
+      "text": "2026-12-14: verified staging and production allow deployments from main only, with no reviewers or wait timer. Still open: the development environment has no deployment branch policy, so infra/verify-environment-branch-policies.sh fails on it, and the refusal proof has not been run. Both wait for the owner to approve them.",
+      "created_at": "2026-12-14T22:16:05.313989Z",
+      "comment_type": "default",
+      "agent": {
+        "platform": "claude-code",
+        "model": "claude-sonnet-5-5",
+        "name": "Claude"
+      }
+    }
+  ],
   "created_at": "2026-12-12T14:57:47.884404Z",
-  "updated_at": "2026-12-12T14:57:47.885060Z",
+  "updated_at": "2026-12-14T22:16:05.314278Z",
   "closed_at": null,
-  "right_now_summary": null,
-  "right_now_updated_at": null,
-  "custom": {},
   "agent": {
     "platform": "claude-code",
     "model": "claude-fable-5-2",
     "name": "Claude"
-  }
+  },
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {}
 }
