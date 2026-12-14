@@ -63,6 +63,7 @@ jobs:
   staging-controlplane:
     needs: require-green-ci
     uses: ./.github/workflows/deploy-controlplane-staging.yml
+    secrets: inherit
     with:
       run-smoke-test: false
     permissions:
@@ -72,6 +73,7 @@ jobs:
   staging-thinturn:
     needs: staging-controlplane
     uses: ./.github/workflows/deploy-thinturn-staging.yml
+    secrets: inherit
     with:
       run-smoke-test: false
     permissions:
@@ -81,6 +83,7 @@ jobs:
   staging-auth:
     needs: staging-thinturn
     uses: ./.github/workflows/deploy-auth-staging.yml
+    secrets: inherit
     permissions:
       contents: read
       id-token: write
@@ -88,6 +91,7 @@ jobs:
   staging-web:
     needs: staging-auth
     uses: ./.github/workflows/deploy-web-staging.yml
+    secrets: inherit
     with:
       run-smoke-test: false
     permissions:
@@ -106,6 +110,7 @@ jobs:
   production-controlplane:
     needs: staging-smoke
     uses: ./.github/workflows/deploy-controlplane-production.yml
+    secrets: inherit
     permissions:
       contents: read
       id-token: write
@@ -113,6 +118,7 @@ jobs:
   production-thinturn:
     needs: production-controlplane
     uses: ./.github/workflows/deploy-thinturn-production.yml
+    secrets: inherit
     permissions:
       contents: read
       id-token: write
@@ -120,6 +126,7 @@ jobs:
   production-auth:
     needs: production-thinturn
     uses: ./.github/workflows/deploy-auth-production.yml
+    secrets: inherit
     permissions:
       contents: read
       id-token: write
@@ -127,6 +134,7 @@ jobs:
   production-web:
     needs: production-auth
     uses: ./.github/workflows/deploy-web-production.yml
+    secrets: inherit
     permissions:
       contents: read
       id-token: write
