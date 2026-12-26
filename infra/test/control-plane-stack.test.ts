@@ -230,10 +230,8 @@ describe("ControlPlaneStack", () => {
     }
   });
 
-  it("never wires ECS host start outside development", () => {
-    const staging = synthControlPlane("staging", ECS_CONTEXT);
-    const variables = functionByDescription(staging, "ComputerStartJobs consumer").Environment.Variables;
-    assert.equal(variables.CHATTICUS_HOST_STARTER, undefined);
+  it("refuses to synthesize staging with an ECS host start but no owner task", () => {
+    assert.throws(() => synthControlPlane("staging", ECS_CONTEXT), /needs the owner task outputs/);
   });
 
   it("lets only the FrontDoor, the executor and the model key probe read the OpenAI key parameter", () => {

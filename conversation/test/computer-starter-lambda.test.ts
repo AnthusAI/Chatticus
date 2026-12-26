@@ -203,6 +203,17 @@ describe("ComputerStarter invoke key", () => {
 		}
 	});
 
+	it("refuses every start with a plain reason when no ECS host starter is configured, instead of starting nothing", async () => {
+		const dependencies = await composeComputerStarterDependencies(
+			environment({ CHATTICUS_HOST_STARTER: undefined }),
+			clientsWith(secretsReturning(SECRET_VALUE)),
+		);
+		await expect(dependencies.driver.start(claim, job)).rejects.toMatchObject({
+			name: "OrganizationComputerNotSetUpError",
+			reasonClass: "host_starter_not_configured",
+		});
+	});
+
 	it("never prints the key value in any log, including the failure path", async () => {
 		const printed: string[] = [];
 		for (const method of ["log", "info", "warn", "error", "debug"] as const) {

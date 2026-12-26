@@ -139,8 +139,7 @@ function computersStackOutputs(
 
 /**
  * Read the ChatticusComputers outputs (cluster, repository, subnets, security group) at synth time so
- * ``cdk deploy ChatticusWeb`` cannot restack ThinTurn onto the no-op starter. Does not deploy Computers. Staging and
- * production stay no-op.
+ * ``cdk deploy ChatticusWeb`` cannot restack ThinTurn onto the no-op starter. Does not deploy Computers.
  */
 function lookupComputersHostStart(
   scope: Construct,
@@ -173,24 +172,31 @@ function lookupComputersHostStart(
 }
 
 /**
- * Development-only ECS host start wiring.
+ * ECS host start wiring, for every environment.
  *
  * Prefer explicit ``-c computerHostStart=ecs`` plus cluster/task/network/role
- * values. If those are omitted, look up the live ChatticusComputers stack so a
- * later ChatticusWeb deploy (which restacks ThinTurn) cannot drop RunTask.
- * Pass ``-c computerHostStart=noop`` to force the no-op starter.
+ * values. If those are omitted, look up the live Computers stack of the
+ * environment so a later ChatticusWeb deploy (which restacks ThinTurn) cannot
+ * drop RunTask. Pass ``-c computerHostStart=noop`` to force the no-op starter.
+ *
+ * Staging and production refuse to synthesize when the Computers stack cannot be
+ * read: a starter without ECS wiring accepts every start job and runs nothing, so
+ * the turn waits out its limit and fails as "computer unavailable".
  */
 export function computerHostStartEcsConfig(
   scope: Construct,
   environmentName: ChatticusCloudEnvironment,
 ): ComputerHostStartEcsConfig | undefined {
-  if (environmentName !== "development") {
-    return undefined;
-  }
   if (contextString(scope, "computerHostStart") === "noop") {
     return undefined;
   }
-  return configFromContext(scope, environmentName) || lookupComputersHostStart(scope, environmentName);
+  const config = configFromContext(scope, environmentName) || lookupComputersHostStart(scope, environmentName);
+  if (config === undefined && environmentName !== "development") {
+    throw new Error(
+      `The ${environmentName} control plane needs the outputs of its Computers stack (${COMPUTERS_STACK_IDS[environmentName]}) to start computers. Deploy that stack first, or pass -c computerHostStart=noop to deploy without computers.`,
+    );
+  }
+  return config;
 }
 
 /**
@@ -270,7 +276,7 @@ function lookupComputersOwnerStart(
 }
 
 /**
- * Development-only owner task wiring. Explicit ``-c computerOwner*`` context
+ * Owner task wiring, for every environment. Explicit ``-c computerOwner*`` context
  * values win; otherwise the owner outputs of the live ChatticusComputers stack
  * are read at synth time. Returns undefined until the Computers stack has been
  * deployed with the owner task definition, which leaves host-worker wiring as
@@ -281,9 +287,6 @@ export function computerOwnerStartConfig(
   scope: Construct,
   environmentName: ChatticusCloudEnvironment,
 ): ComputerOwnerStartConfig | undefined {
-  if (environmentName !== "development") {
-    return undefined;
-  }
   if (contextString(scope, "computerHostStart") === "noop") {
     return undefined;
   }

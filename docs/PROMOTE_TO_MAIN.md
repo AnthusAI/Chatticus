@@ -463,7 +463,7 @@ removes an export that the deployed `ChatticusComputers` still imports. Deploy `
 
 - A promote workflow for staging and production computer images, the staging/production counterpart of
   `promote-computer-image-development.yml`. Until it exists the staging and production repositories hold no image.
-- The control-plane owner wiring (`computerOwnerStartConfig`) is still development-only (decision D8).
+- The control-plane owner wiring (`computerOwnerStartConfig`) was development-only (decision D8) until 2026-12-26, when production showed "computer unavailable" because its starter had no ECS wiring. It now applies to every environment, and staging and production refuse to synthesize when the Computers stack outputs cannot be read.
 
 ### Decision D10
 
