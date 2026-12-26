@@ -258,9 +258,9 @@ describe("ControlPlane model gateway signing key", () => {
     for (const environmentName of ["staging", "production"] as const) {
       assert.throws(
         () => synthControlPlane(environmentName, { computerEcsCluster: "", ...HOST_CONTEXT, computerEcrRepositoryUri: "" }),
-        /needs the outputs of its Computers stack/,
+        /computerHostStart=noop/,
       );
-      assert.throws(() => synthControlPlane(environmentName, HOST_CONTEXT), /needs the owner task outputs/);
+      assert.throws(() => synthControlPlane(environmentName, HOST_CONTEXT), /computerHostStart=noop/);
     }
   });
 });

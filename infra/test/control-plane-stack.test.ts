@@ -231,7 +231,7 @@ describe("ControlPlaneStack", () => {
   });
 
   it("refuses to synthesize staging with an ECS host start but no owner task", () => {
-    assert.throws(() => synthControlPlane("staging", ECS_CONTEXT), /needs the owner task outputs/);
+    assert.throws(() => synthControlPlane("staging", ECS_CONTEXT), /computerHostStart=noop/);
   });
 
   it("lets only the FrontDoor, the executor and the model key probe read the OpenAI key parameter", () => {

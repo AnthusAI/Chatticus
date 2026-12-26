@@ -79,7 +79,7 @@ function undefinedOrRefused(environmentName: ChatticusCloudEnvironment, error: u
   }
   const reason = error instanceof Error ? error.message : String(error);
   throw new Error(
-    `Could not read the outputs of ${COMPUTERS_STACK_IDS[environmentName]} for the ${environmentName} control plane: ${reason}`,
+    `Could not read the outputs of ${COMPUTERS_STACK_IDS[environmentName]} for the ${environmentName} control plane: ${reason}. Deploy that stack first, or pass -c computerHostStart=noop to deploy without computers.`,
   );
 }
 
