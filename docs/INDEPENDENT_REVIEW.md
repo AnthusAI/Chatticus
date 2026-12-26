@@ -10,7 +10,7 @@ The `Independent review` workflow runs on every pull request into `develop` or `
 Independent review: pass <full 40 character head commit>
 ```
 
-A new push changes the head commit, so an earlier pass no longer counts. The workflow runs from the base branch's copy of itself, its script and its path list, and never checks out the pull request, so a pull request cannot weaken its own gate. Editing the list, the script or any workflow is itself on the list.
+A new push changes the head commit, so an earlier pass no longer counts. The workflow reads the script and the path list from the base branch through the API, never from the pull request, so a pull request cannot loosen the list or the script. The workflow file itself is the pull request's own copy (the `pull_request_target` trigger never started in this repository, so it is not used), so a pull request that rewrites the workflow could switch the check off. Editing the list, the script or any workflow is itself on the list, so that change fails the check and shows up for the reviewer. A review comment re-runs the check only once the workflow is on `main`, because comment events always run the default branch's copy.
 
 There is no human approval step. The check only stops a review from being forgotten.
 
