@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-const TRUSTED_AUTHOR_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+const WRITE_LEVEL_PERMISSIONS = new Set(["admin", "maintain", "write"]);
 const VERDICT_PREFIX = "Independent review: pass ";
 
 export function parsePathPatterns(pathListText) {
@@ -31,18 +31,18 @@ export function filesMatchingRiskyPaths(changedFiles, pathPatterns) {
 	return changedFiles.filter((file) => expressions.some((expression) => expression.test(file)));
 }
 
-function commentNamesHeadCommit(comment, headCommit) {
-	if (!TRUSTED_AUTHOR_ASSOCIATIONS.has(comment.authorAssociation)) return false;
+function commentNamesHeadCommit(comment, headCommit, trustedLogins) {
+	if (!trustedLogins.has(comment.authorLogin)) return false;
 	const firstLine = (comment.body ?? "").split("\n")[0].trim();
 	return firstLine === `${VERDICT_PREFIX}${headCommit}`;
 }
 
-export function evaluateIndependentReviewGate({ changedFiles, headCommit, comments, pathPatterns }) {
+export function evaluateIndependentReviewGate({ changedFiles, headCommit, comments, pathPatterns, trustedLogins }) {
 	const riskyFiles = filesMatchingRiskyPaths(changedFiles, pathPatterns);
 	if (riskyFiles.length === 0) {
 		return { passes: true, message: "No changed file is on the independent review list." };
 	}
-	if (comments.some((comment) => commentNamesHeadCommit(comment, headCommit))) {
+	if (comments.some((comment) => commentNamesHeadCommit(comment, headCommit, new Set(trustedLogins)))) {
 		return { passes: true, message: `Independent review found for ${headCommit}.` };
 	}
 	return {
@@ -53,7 +53,7 @@ export function evaluateIndependentReviewGate({ changedFiles, headCommit, commen
 			"",
 			`Ask the coordinator for a reviewer thread (see docs/INDEPENDENT_REVIEW.md). It must comment, with the first line exactly:`,
 			`${VERDICT_PREFIX}${headCommit}`,
-			"A new push changes the head commit and needs a new review. The author must not write this comment.",
+			"A new push changes the head commit and needs a new review. The author must not write this comment. Only people with write access to the repository, or listed in .github/independent-reviewer-logins.txt, count.",
 		].join("\n"),
 	};
 }
@@ -71,17 +71,38 @@ async function fetchEveryPage(urlWithoutPage, token) {
 	}
 }
 
+function firstLineOf(body) {
+	return (body ?? "").split("\n")[0].trim();
+}
+
+async function loginHasWriteAccess(apiBase, login, token) {
+	const response = await fetch(`${apiBase}/collaborators/${encodeURIComponent(login)}/permission`, {
+		headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" },
+	});
+	if (!response.ok) return false;
+	return WRITE_LEVEL_PERMISSIONS.has((await response.json()).permission);
+}
+
 async function runAgainstGitHub() {
-	const { GITHUB_TOKEN, REPOSITORY, PULL_REQUEST_NUMBER, HEAD_COMMIT, PATH_LIST_FILE } = process.env;
+	const { GITHUB_TOKEN, REPOSITORY, PULL_REQUEST_NUMBER, HEAD_COMMIT, PATH_LIST_FILE, REVIEWER_LOGINS_FILE } = process.env;
 	const apiBase = `https://api.github.com/repos/${REPOSITORY}`;
 	const files = await fetchEveryPage(`${apiBase}/pulls/${PULL_REQUEST_NUMBER}/files`, GITHUB_TOKEN);
 	const comments = await fetchEveryPage(`${apiBase}/issues/${PULL_REQUEST_NUMBER}/comments`, GITHUB_TOKEN);
 	const changedFiles = files.flatMap((file) => (file.previous_filename ? [file.filename, file.previous_filename] : [file.filename]));
+	const listedLogins = parsePathPatterns(readFileSync(REVIEWER_LOGINS_FILE, "utf8"));
+	const verdictLogins = [...new Set(comments.filter((comment) => firstLineOf(comment.body).startsWith(VERDICT_PREFIX)).map((comment) => comment.user.login))];
+	const trustedLogins = [];
+	for (const login of verdictLogins) {
+		const hasWriteAccess = await loginHasWriteAccess(apiBase, login, GITHUB_TOKEN);
+		console.log(`${login}: write access ${hasWriteAccess}, listed ${listedLogins.includes(login)}`);
+		if (hasWriteAccess || listedLogins.includes(login)) trustedLogins.push(login);
+	}
 	const result = evaluateIndependentReviewGate({
 		changedFiles,
 		headCommit: HEAD_COMMIT,
-		comments: comments.map((comment) => ({ body: comment.body, authorAssociation: comment.author_association })),
+		comments: comments.map((comment) => ({ body: comment.body, authorLogin: comment.user.login })),
 		pathPatterns: parsePathPatterns(readFileSync(PATH_LIST_FILE, "utf8")),
+		trustedLogins,
 	});
 	console.log(result.message);
 	if (!result.passes) process.exitCode = 1;

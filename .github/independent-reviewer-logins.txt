@@ -1,0 +1,2 @@
+# People whose Independent review comments count even if the API cannot confirm write access.
+endymion
