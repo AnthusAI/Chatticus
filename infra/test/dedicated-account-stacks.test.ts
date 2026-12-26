@@ -23,7 +23,7 @@ import { stubWebsiteDeploySource } from "../lib/web-bundle-stub";
 const ENV = { account: "444444444444", region: "us-east-1" };
 
 function buildDevelopment(): cdk.App {
-  const app = new cdk.App();
+  const app = new cdk.App({ context: { computerHostStart: "noop" } });
   buildDedicatedAccountStacks(app, {
     env: ENV,
     environmentName: "development",
@@ -152,7 +152,7 @@ describe("dedicated account mode", () => {
 describe("the web /api* origin is the control plane in every environment", () => {
   for (const environmentName of CHATTICUS_CLOUD_ENVIRONMENTS) {
     it(`points ${environmentName} CloudFront at the ${CONTROL_PLANE_STACK_IDS[environmentName]} function URL`, () => {
-      const app = new cdk.App();
+      const app = new cdk.App({ context: { computerHostStart: "noop" } });
       buildDedicatedAccountStacks(app, {
         env: ENV,
         environmentName,
@@ -184,7 +184,7 @@ describe("the web /api* origin is the control plane in every environment", () =>
 });
 
 describe("readDedicatedEnvironment", () => {
-  const appWith = (context: Record<string, string>) => new cdk.App({ context });
+  const appWith = (context: Record<string, string>) => new cdk.App({ context: { computerHostStart: "noop", ...context } });
 
   it("is undefined when the legacy default applies", () => {
     assert.equal(readDedicatedEnvironment(appWith({})), undefined);

@@ -581,7 +581,7 @@ export class ControlPlaneStack extends cdk.Stack {
       this.channelsCorrelatorSecret = channelsCorrelatorSecret;
     }
 
-    if (isDevelopment) {
+    {
       const modelGatewaySigningKey = new GeneratedSecureString(this, "ModelGatewaySigningKeyParameter", {
         parameterName: modelGatewaySigningKeyParameterName(environmentName),
         valueLength: MODEL_GATEWAY_SIGNING_KEY_LENGTH,
@@ -611,10 +611,15 @@ export class ControlPlaneStack extends cdk.Stack {
         computerHostStart,
       );
       const computerOwnerStart = computerOwnerStartConfig(this, environmentName);
+      if (computerOwnerStart === undefined && !isDevelopment) {
+        throw new Error(
+          `The ${environmentName} control plane needs the owner task outputs of its Computers stack to start computers. Deploy that stack first, or pass -c computerHostStart=noop to deploy without computers.`,
+        );
+      }
       if (computerOwnerStart !== undefined) {
         const signingKey = this.modelGatewaySigningKey;
         if (signingKey === undefined) {
-          throw new Error("The owner credential broker needs the model gateway signing key, which exists in development only.");
+          throw new Error("The owner credential broker needs the model gateway signing key, which the control plane creates.");
         }
         const credentialBrokerFunction = nodeFunction(
           "OwnerCredentialBroker",

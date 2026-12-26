@@ -61,7 +61,7 @@ Feature: The credential broker has a development-only fault switch and renewal a
   Scenario Outline: The staging and production templates hold no fault variable
     Given the control plane stack synthesized for <environment>
     Then the template names neither "CHATTICUS_OWNER_BROKER_FAULT" nor "CHATTICUS_OWNER_BROKER_CREDENTIAL_SECONDS"
-    And the template holds no owner credential broker
+    And the template holds an owner credential broker
 
     Examples:
       | environment |

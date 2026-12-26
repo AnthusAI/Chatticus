@@ -168,8 +168,13 @@ CLOUD_ASSEMBLY_DIRECTORY="${DEPLOY_WORK_DIRECTORY}/cdk.out"
 DEPLOY_OUTPUT_FILE="${DEPLOY_WORK_DIRECTORY}/deploy-output.txt"
 DEPLOY_STATUS_FILE="${DEPLOY_WORK_DIRECTORY}/deploy-status.txt"
 
+COMPUTER_START_CDK_CONTEXT=""
+if [ "$2" != "control-plane" ]; then
+  COMPUTER_START_CDK_CONTEXT="-c computerHostStart=noop"
+fi
+
 # shellcheck disable=SC2086
-npx cdk synth "${STACK}" --exclusively --quiet --output "${CLOUD_ASSEMBLY_DIRECTORY}" -c "chatticusAccountEnvironment=${ENVIRONMENT}" ${BUDGETS_CDK_CONTEXT} ${INTEGRATION_TEST_CDK_CONTEXT} ${INVOKE_KEY_CDK_CONTEXT} ${BROKER_FAULT_CDK_CONTEXT}
+npx cdk synth "${STACK}" --exclusively --quiet --output "${CLOUD_ASSEMBLY_DIRECTORY}" -c "chatticusAccountEnvironment=${ENVIRONMENT}" ${BUDGETS_CDK_CONTEXT} ${INTEGRATION_TEST_CDK_CONTEXT} ${INVOKE_KEY_CDK_CONTEXT} ${BROKER_FAULT_CDK_CONTEXT} ${COMPUTER_START_CDK_CONTEXT}
 
 DEPLOY_ATTEMPT=0
 while :; do

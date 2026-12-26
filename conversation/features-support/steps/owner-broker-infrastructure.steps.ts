@@ -131,8 +131,8 @@ Then("the template names neither {string} nor {string}", function (this: Chattic
 	assert.equal(text.includes(second), false);
 });
 
-Then("the template holds no owner credential broker", function (this: ChatticusWorld) {
-	assert.equal(synthesized(this).brokerExists, false);
+Then("the template holds an owner credential broker", function (this: ChatticusWorld) {
+	assert.equal(synthesized(this).brokerExists, true);
 });
 
 Then("the broker's environment holds {string} set to {string}", function (this: ChatticusWorld, name: string, value: string) {

@@ -77,6 +77,10 @@ Given("the organization has no AWS home", async function (this: ChatticusWorld) 
 	await store.putOrganization({ ...organization, awsAccountId: null, awsSetupPath: null });
 });
 
+Given("the starter has no host starter configured", function (this: ChatticusWorld) {
+	delete ownerStartOf(this).environment.CHATTICUS_HOST_STARTER;
+});
+
 Given("the starter has the owner settings", function (this: ChatticusWorld) {
 	Object.assign(ownerStartOf(this).environment, ownerRuntimeSettings());
 });
@@ -281,6 +285,14 @@ Then("the parked turn failed telling the person the organization has no computer
 	const turn = await getTurn(this.turnDependencies(), job.tenantId, job.turnId);
 	assert.equal(turn.status, "failed");
 	assert.ok(turn.terminalReason?.includes("no computer set up yet"), String(turn.terminalReason));
+	assert.ok(turn.terminalReason?.includes("Ask your Chatticus operator"), String(turn.terminalReason));
+});
+
+Then("the parked turn failed telling the person this deployment cannot start computers yet", async function (this: ChatticusWorld) {
+	const job = startJobOf(this);
+	const turn = await getTurn(this.turnDependencies(), job.tenantId, job.turnId);
+	assert.equal(turn.status, "failed");
+	assert.ok(turn.terminalReason?.includes("cannot start computers yet"), String(turn.terminalReason));
 	assert.ok(turn.terminalReason?.includes("Ask your Chatticus operator"), String(turn.terminalReason));
 });
 
