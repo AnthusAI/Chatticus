@@ -29,7 +29,7 @@ when temporal {
 
 @id("outsiders_cannot_run_terminal")
 forbid(principal, action == Tactus::Action::"tool.run_terminal", resource)
-when { context.operator.role == "none" };
+when { context.operator.role != "owner" && context.operator.role != "member" };
 
 @id("cap_terminal_commands_per_hour")
 forbid(principal, action == Tactus::Action::"tool.run_terminal", resource)

@@ -104,23 +104,8 @@ describe("the program of a terminal command", () => {
 	it("is the plain name of the first word and never an assignment or a path's directories", () => {
 		expect(programNameOfCommand("  /usr/bin/git status")).toBe("git");
 		expect(programNameOfCommand("TOKEN=abc123 curl x")).toBe("other");
+		expect(programNameOfCommand("sk-live-abcdef0123456789 --flag")).toBe("other");
 		expect(programNameOfCommand("")).toBe("other");
 		expect(programNameOfCommand("$(whoami)")).toBe("other");
-	});
-});
-
-describe("a rule that fails while it is evaluated", () => {
-	it("denies the call instead of letting the permit rule allow it", async () => {
-		const failingForbid = `
-@id("allow_unless_forbidden")
-permit(principal, action, resource);
-
-@id("forbid_when_the_command_is_long")
-forbid(principal, action == Tactus::Action::"tool.read_workspace", resource)
-when { context.input.missing_attribute == "x" };
-`;
-		const decider = deciderOver(new InMemoryPolicyHistoryStore(), 1_800_000_000_000, failingForbid);
-		expect(await decider.decide("read_workspace", { path: "/workspace/a.txt" })).toMatchObject({ allowed: false, reason: POLICY_UNAVAILABLE_REASON });
-		await decider.dispose();
 	});
 });

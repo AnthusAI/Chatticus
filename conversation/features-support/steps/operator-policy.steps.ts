@@ -18,7 +18,7 @@ type OperatorPolicyScenario = {
 
 const scenarios = new WeakMap<ChatticusWorld, OperatorPolicyScenario>();
 
-const newDecider = (store: InMemoryPolicyHistoryStore, clock: FakeClock, scenario: () => OperatorPolicyScenario): OperatorPolicyDecider =>
+const newDecider = (store: InMemoryPolicyHistoryStore, clock: FakeClock, scenario: () => OperatorPolicyScenario, policySource?: string): OperatorPolicyDecider =>
 	new OperatorPolicyDecider({
 		store,
 		scope: { tenantId: "anthus", botId: "ada", channelId: "general" },
@@ -26,6 +26,7 @@ const newDecider = (store: InMemoryPolicyHistoryStore, clock: FakeClock, scenari
 		now: () => clock.now(),
 		newEventIdentifier: () => `event-${(scenario().eventCounter += 1)}`,
 		...(scenario().denials === undefined ? {} : { denials: scenario().denials as PolicyDenialRecorder, newDenialIdentifier: () => `denial-${(scenario().eventCounter += 1)}` }),
+		...(policySource === undefined ? {} : { policySource }),
 		resolveFacts: async () => ({ actingUser: "ryan", organization: "anthus", role: scenario().role, bot: "ada", channel: "general", turn: "turn-1" }),
 	});
 
@@ -163,3 +164,34 @@ export function recordDenialsOfOperatorPolicy(world: ChatticusWorld, denials: Po
 	scenario.denials = denials;
 	scenario.decider = newDecider(scenario.store, scenario.clock, () => scenario);
 }
+
+const POLICY_WHOSE_FORBID_RULE_FAILS = `
+@id("allow_unless_forbidden")
+permit(principal, action, resource);
+
+@id("forbid_that_fails")
+forbid(principal, action == Tactus::Action::"tool.read_workspace", resource)
+when { context.input.missing_attribute == "x" };
+`;
+
+Given("a conversation whose forbid rule fails while it is evaluated", function (this: ChatticusWorld) {
+	const store = new InMemoryPolicyHistoryStore();
+	const clock = new FakeClock();
+	const scenario: OperatorPolicyScenario = { store, clock, eventCounter: 0, role: "owner", verdicts: [], decider: null as never };
+	scenario.decider = newDecider(store, clock, () => scenario, POLICY_WHOSE_FORBID_RULE_FAILS);
+	scenarios.set(this, scenario);
+});
+
+When("the bot runs {int} terminal commands within the hour", async function (this: ChatticusWorld, count: number) {
+	const scenario = scenarioOf(this);
+	for (let run = 0; run < count; run += 1) {
+		scenario.clock.advanceSeconds(1);
+		scenario.verdicts.push(await scenario.decider.decide("run_terminal", { command: "ls", cwd: "/workspace" }));
+	}
+});
+
+Then("the {int}st terminal command is denied by the rule {string}", function (this: ChatticusWorld, position: number, ruleIdentifier: string) {
+	const verdict = scenarioOf(this).verdicts[position - 1];
+	assert.ok(verdict && !verdict.allowed, `Terminal command ${position} was not denied.`);
+	assert.deepEqual(verdict.ruleIdentifiers, [ruleIdentifier]);
+});

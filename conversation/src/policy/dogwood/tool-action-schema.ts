@@ -31,13 +31,17 @@ const ARGUMENTS_NEVER_STORED: Readonly<Record<string, readonly string[]>> = {
 	run_terminal: ["command", "cwd"],
 };
 
-const PROGRAM_NAME_PATTERN = /^[A-Za-z0-9._-]{1,40}$/;
+const KNOWN_PROGRAM_NAMES: ReadonlySet<string> = new Set([
+	"awk", "bash", "cat", "cd", "chmod", "cp", "curl", "cut", "date", "diff", "echo", "env", "find", "git", "grep", "gzip", "head", "jq", "ls",
+	"make", "mkdir", "mv", "node", "npm", "npx", "pip", "pip3", "pnpm", "python", "python3", "rm", "sed", "sh", "sort", "tail", "tar", "touch",
+	"uniq", "unzip", "wc", "wget", "yarn", "zip",
+]);
 
-/** The name of the program a terminal command starts, or "other" when the first word is not a plain program name. */
+/** The name of the program a terminal command starts when it is a well-known one, otherwise "other". A name is never stored as typed, so a token in the first word cannot reach history. */
 export function programNameOfCommand(command: string): string {
 	const firstWord = command.trim().split(/\s+/)[0] ?? "";
 	const baseName = firstWord.split("/").pop() ?? "";
-	return PROGRAM_NAME_PATTERN.test(baseName) && !baseName.includes("=") ? baseName : "other";
+	return KNOWN_PROGRAM_NAMES.has(baseName) ? baseName : "other";
 }
 
 /** The longest value of one argument that policy history keeps. */
