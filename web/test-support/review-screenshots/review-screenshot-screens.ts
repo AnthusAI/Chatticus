@@ -215,6 +215,16 @@ export const REVIEW_SCREENS: ReadonlyArray<ReviewScreen> = [
       return true;
     },
   },
+  {
+    id: "panel-policy",
+    label: "Policy panel",
+    signedIn: true,
+    arrange: async (page) => {
+      await openPanelPlugin(page, "Policy");
+      await page.getByText("was stopped from").filter({ visible: true }).first().waitFor({ state: "visible" });
+      return true;
+    },
+  },
 ];
 
 /** The file name a shot is stored under, the same on the base and the head side. */
