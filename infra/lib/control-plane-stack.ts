@@ -41,7 +41,9 @@ import {
   invokeKeySecretArnParameterName,
   modelGatewaySigningKeyParameterName,
   operatorKeyParameterName,
+  awsOutboundIssuerParameterName,
   openAiApiKeyParameterName,
+  openAiFederationSubjectsParameterName,
   openAiIdentityProviderIdParameterName,
   openAiServiceAccountIdParameterName,
   signupModeForEnvironment,
@@ -54,6 +56,7 @@ import {
   wireComputerStarterOwnerRunTask,
 } from "./computer-host-start";
 import { GeneratedSecureString } from "./generated-secure-string";
+import { OutboundWebIdentityFederation } from "./outbound-web-identity-federation";
 import { CHATTICUS_LOG_RETENTION } from "./log-retention";
 import { frontDoorSnapshotPolicyStatements } from "./owner-role-policy";
 
@@ -239,7 +242,12 @@ export class ControlPlaneStack extends cdk.Stack {
       OPENAI_IDENTITY_PROVIDER_ID_PARAMETER: openAiIdentityProviderParameterName,
       OPENAI_SERVICE_ACCOUNT_ID_PARAMETER: openAiServiceAccountParameterName,
     };
+    new OutboundWebIdentityFederation(this, "OutboundWebIdentityFederation", {
+      issuerParameterName: awsOutboundIssuerParameterName(environmentName),
+    });
+    const openAiFederationRoleArns: string[] = [];
     const grantOpenAiKeyRead = (target: lambdaNodejs.NodejsFunction): void => {
+      openAiFederationRoleArns.push(target.role!.roleArn);
       openAiParameter.grantRead(target);
       target.addToRolePolicy(
         new iam.PolicyStatement({
@@ -664,6 +672,11 @@ export class ControlPlaneStack extends cdk.Stack {
       { ...sharedEnvironment, ...openAiEnvironment },
     );
     grantOpenAiKeyRead(modelKeyProbeFunction);
+    new ssm.StringParameter(this, "OpenAiFederationRoleArns", {
+      parameterName: openAiFederationSubjectsParameterName(environmentName),
+      stringValue: openAiFederationRoleArns.join(","),
+      description: "The IAM roles that exchange their AWS identity for an OpenAI token; the OpenAI provisioning script maps each one to this environment's service account.",
+    });
     new events.Rule(this, "ModelKeyProbeSchedule", {
       schedule: events.Schedule.rate(cdk.Duration.minutes(MODEL_KEY_PROBE_INTERVAL_MINUTES)),
       targets: [new eventsTargets.LambdaFunction(modelKeyProbeFunction)],

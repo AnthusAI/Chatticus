@@ -13,12 +13,12 @@ An environment uses federation when both SSM String parameters hold values, and 
 | OpenAI identity provider id | `/chatticus/<environment>/thin-turn/openai-identity-provider-id` |
 | OpenAI service account id | `/chatticus/<environment>/thin-turn/openai-service-account-id` |
 
-One-time setup, from the owner's Mac (profile `chatticus-production`):
+Setup is code on both sides:
 
-1. Once per AWS account: `aws iam enable-outbound-web-identity-federation`. Note the issuer URL it prints.
-2. In OpenAI, create a workload identity provider with that issuer URL, audience `https://api.openai.com/v1`, and "Use uploaded JWKS" off.
-3. In OpenAI, create a project service account per environment and map it to that environment's function roles by the `sub` claim (the role ARN). Use one service account per environment so spend stays separate.
-4. Store the two ids in the parameters above, one pair per environment.
+- AWS: every environment's control plane stack declares `OutboundWebIdentityFederation` (`infra/lib/outbound-web-identity-federation.ts`). It switches on outbound federation for the account if it is off, stores the account's issuer URL in `/chatticus/<environment>/thin-turn/aws-outbound-issuer-url`, and is retained: deleting a stack never switches the account setting off. The stack also publishes the IAM roles that may exchange their identity in `/chatticus/<environment>/thin-turn/openai-federation-role-arns`. Deploying the control plane does all of this.
+- OpenAI: `conversation/bin/provision-openai-federation.ts` creates the identity provider, one project service account per environment, and one federation rule per function role, reading the issuer and role ARNs from those parameters and writing the two id parameters above. It creates only what is missing, so it is safe to run again after any deploy that adds a role. It deletes the API key that OpenAI attaches to a new service account.
+
+The one input that cannot be code is an OpenAI admin key, because OpenAI will not let a workload create its own trust. Create it in the OpenAI dashboard, put it in a file, run the script once from the owner's Mac (`AWS_PROFILE=chatticus-production npx tsx conversation/bin/provision-openai-federation.ts --project-id <id> --admin-key-file <file>`, `--check` first to see what it would do), then delete the file and revoke the key. Nothing stores the admin key, and no environment holds it, so it is not another long-lived key at rest.
 
 Switching back: delete or blank either parameter; functions use the stored key at their next renewal. Each function logs a `credential_source` line (`federation` or `stored_key`) when its source changes, and the model key probe tests whichever credential is in use. A function that cannot get a model credential at cold start still serves every non-model route.
 
