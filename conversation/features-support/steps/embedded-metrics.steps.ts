@@ -89,7 +89,7 @@ async function runProbeCapturingOutput(world: ChatticusWorld): Promise<void> {
 	console.log = capture;
 	try {
 		await runModelKeyProbe({
-			readStoredKey: async () => {
+			readCurrentKey: async () => {
 				if (scenario.storedKey === null) throw new Error("The parameter is missing.");
 				return scenario.storedKey;
 			},

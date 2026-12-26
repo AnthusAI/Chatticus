@@ -255,6 +255,7 @@ export class ControlPlaneStack extends cdk.Stack {
           resources: ["*"],
           conditions: {
             "ForAllValues:StringEquals": { "sts:IdentityTokenAudience": ["https://api.openai.com/v1"] },
+            Null: { "sts:IdentityTokenAudience": "false" },
             NumericLessThanEquals: { "sts:DurationSeconds": 300 },
             StringEquals: { "sts:SigningAlgorithm": "ES384" },
           },
@@ -659,7 +660,7 @@ export class ControlPlaneStack extends cdk.Stack {
       "model-key-probe.ts",
       256,
       30,
-      "Every fifteen minutes lists models with the stored model key, so a dead key raises an alarm without any traffic.",
+      "Every fifteen minutes lists models with the credential in use (the stored model key or a federated token), so a dead key raises an alarm without any traffic.",
       { ...sharedEnvironment, ...openAiEnvironment },
     );
     grantOpenAiKeyRead(modelKeyProbeFunction);

@@ -11255,7 +11255,8 @@ var OPENAI_API_KEY_MAXIMUM_AGE_MILLISECONDS = 5 * 60 * 1e3;
 var OPENAI_FEDERATION_AUDIENCE = "https://api.openai.com/v1";
 var OPENAI_FEDERATION_TOKEN_EXCHANGE_URL = "https://auth.openai.com/oauth/token";
 var FEDERATION_SUBJECT_TOKEN_SECONDS = 300;
-var FEDERATION_DEFAULT_ACCESS_TOKEN_SECONDS = 3600;
+var FEDERATION_EXCHANGE_TIMEOUT_MILLISECONDS = 1e4;
+var OPENAI_FEDERATION_RENEWAL_CHECK_MILLISECONDS = 3e4;
 var TOKEN_EXCHANGE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:token-exchange";
 var JWT_SUBJECT_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:jwt";
 function defaultOpenAiFederationDependencies() {
@@ -11276,6 +11277,13 @@ function defaultOpenAiFederationDependencies() {
   };
 }
 var heldKeyByEnvironment = /* @__PURE__ */ new WeakMap();
+function recordHeldKey(environment, source, refreshAtMilliseconds) {
+  const previous = heldKeyByEnvironment.get(environment);
+  if (previous?.source !== source) {
+    console.log(JSON.stringify({ component: "openai-key", event: "credential_source", source }));
+  }
+  heldKeyByEnvironment.set(environment, { source, refreshAtMilliseconds });
+}
 async function readOptionalParameter(reader, name) {
   try {
     const response = await reader.send(new GetParameterCommand({ Name: name, WithDecryption: true }));
@@ -11297,14 +11305,21 @@ async function exchangeForAccessToken(identityProviderId, serviceAccountId, depe
       identity_provider_id: identityProviderId,
       service_account_id: serviceAccountId
     }),
-    redirect: "manual"
+    redirect: "manual",
+    signal: AbortSignal.timeout(FEDERATION_EXCHANGE_TIMEOUT_MILLISECONDS)
   });
   if (!response.ok) throw new Error(`The OpenAI token exchange answered ${response.status}.`);
-  const body = await response.json();
+  let body;
+  try {
+    body = await response.json();
+  } catch {
+    throw new Error("The OpenAI token exchange answered with something that is not JSON.");
+  }
   if (typeof body.access_token !== "string" || body.access_token.trim() === "") {
     throw new Error("The OpenAI token exchange returned no access token.");
   }
-  const lifetimeSeconds = typeof body.expires_in === "number" && body.expires_in > 0 ? body.expires_in : FEDERATION_DEFAULT_ACCESS_TOKEN_SECONDS;
+  const announcedLifetimeSeconds = typeof body.expires_in === "number" && body.expires_in > 0 ? body.expires_in : FEDERATION_SUBJECT_TOKEN_SECONDS;
+  const lifetimeSeconds = Math.min(announcedLifetimeSeconds, FEDERATION_SUBJECT_TOKEN_SECONDS);
   return { accessToken: body.access_token, lifetimeSeconds };
 }
 async function refreshOpenAiApiKey(environment = process.env, reader = new SSMClient({}), nowMilliseconds = Date.now(), federation = defaultOpenAiFederationDependencies) {
@@ -11317,10 +11332,7 @@ async function refreshOpenAiApiKey(environment = process.env, reader = new SSMCl
       const { accessToken, lifetimeSeconds } = await exchangeForAccessToken(identityProviderId, serviceAccountId, federation());
       const changed2 = environment.OPENAI_API_KEY !== accessToken;
       environment.OPENAI_API_KEY = accessToken;
-      heldKeyByEnvironment.set(environment, {
-        source: `federation:${serviceAccountId}`,
-        refreshAtMilliseconds: nowMilliseconds + lifetimeSeconds * 1e3 / 2
-      });
+      recordHeldKey(environment, "federation", nowMilliseconds + lifetimeSeconds * 1e3 / 2);
       return changed2;
     }
   }
@@ -11332,7 +11344,7 @@ async function refreshOpenAiApiKey(environment = process.env, reader = new SSMCl
   }
   const changed = environment.OPENAI_API_KEY !== value;
   environment.OPENAI_API_KEY = value;
-  heldKeyByEnvironment.set(environment, { source: parameterName, refreshAtMilliseconds: nowMilliseconds + OPENAI_API_KEY_MAXIMUM_AGE_MILLISECONDS });
+  recordHeldKey(environment, "stored_key", nowMilliseconds + OPENAI_API_KEY_MAXIMUM_AGE_MILLISECONDS);
   return changed;
 }
 async function ensureFreshOpenAiApiKey(environment = process.env, reader = new SSMClient({}), nowMilliseconds = Date.now(), federation = defaultOpenAiFederationDependencies) {
@@ -11346,6 +11358,13 @@ async function ensureFreshOpenAiApiKey(environment = process.env, reader = new S
     if (previous === void 0) throw error;
     console.log(JSON.stringify({ component: "openai-key", event: "refresh_failed_keeping_held_key", errorName: error instanceof Error ? error.name : "unknown" }));
   }
+}
+function keepOpenAiApiKeyFresh(environment = process.env, reader = new SSMClient({}), federation = defaultOpenAiFederationDependencies) {
+  const timer = setInterval(() => {
+    void ensureFreshOpenAiApiKey(environment, reader, Date.now(), federation).catch(() => void 0);
+  }, OPENAI_FEDERATION_RENEWAL_CHECK_MILLISECONDS);
+  timer.unref();
+  return () => clearInterval(timer);
 }
 
 // conversation/src/http/embedded-chat-app.ts
@@ -12610,17 +12629,22 @@ function createSiteHostedRunHandler(environment, clients = siteHostedChatClients
     return dependencies;
   };
   return async (event, context) => {
-    for (const record of event.Records) {
-      const shared = await getDependencies();
-      await consumeRunJob(
-        jobFrom(record),
-        {
-          ...shared,
-          runVisibility: new SqsRunVisibility(clients.sqs, resources.turnRunsQueueUrl, record.receiptHandle),
-          remainingMilliseconds: () => context.getRemainingTimeInMillis()
-        },
-        async () => void 0
-      );
+    const stopKeepingKeyFresh = keepOpenAiApiKeyFresh(environment, clients.parameters);
+    try {
+      for (const record of event.Records) {
+        const shared = await getDependencies();
+        await consumeRunJob(
+          jobFrom(record),
+          {
+            ...shared,
+            runVisibility: new SqsRunVisibility(clients.sqs, resources.turnRunsQueueUrl, record.receiptHandle),
+            remainingMilliseconds: () => context.getRemainingTimeInMillis()
+          },
+          async () => void 0
+        );
+      }
+    } finally {
+      stopKeepingKeyFresh();
     }
   };
 }

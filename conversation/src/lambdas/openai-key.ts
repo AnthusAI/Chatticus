@@ -10,7 +10,8 @@ export const OPENAI_API_KEY_MAXIMUM_AGE_MILLISECONDS = 5 * 60 * 1000;
 export const OPENAI_FEDERATION_AUDIENCE = "https://api.openai.com/v1";
 export const OPENAI_FEDERATION_TOKEN_EXCHANGE_URL = "https://auth.openai.com/oauth/token";
 const FEDERATION_SUBJECT_TOKEN_SECONDS = 300;
-const FEDERATION_DEFAULT_ACCESS_TOKEN_SECONDS = 3600;
+const FEDERATION_EXCHANGE_TIMEOUT_MILLISECONDS = 10_000;
+export const OPENAI_FEDERATION_RENEWAL_CHECK_MILLISECONDS = 30_000;
 const TOKEN_EXCHANGE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:token-exchange";
 const JWT_SUBJECT_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:jwt";
 
@@ -43,6 +44,14 @@ type HeldKeyRecord = { readonly source: string; readonly refreshAtMilliseconds: 
 
 const heldKeyByEnvironment = new WeakMap<Record<string, string | undefined>, HeldKeyRecord>();
 
+function recordHeldKey(environment: Record<string, string | undefined>, source: string, refreshAtMilliseconds: number): void {
+	const previous = heldKeyByEnvironment.get(environment);
+	if (previous?.source !== source) {
+		console.log(JSON.stringify({ component: "openai-key", event: "credential_source", source }));
+	}
+	heldKeyByEnvironment.set(environment, { source, refreshAtMilliseconds });
+}
+
 async function readOptionalParameter(reader: ParameterReader, name: string): Promise<string> {
 	try {
 		const response = await reader.send(new GetParameterCommand({ Name: name, WithDecryption: true }));
@@ -70,13 +79,20 @@ async function exchangeForAccessToken(
 			service_account_id: serviceAccountId,
 		}),
 		redirect: "manual",
+		signal: AbortSignal.timeout(FEDERATION_EXCHANGE_TIMEOUT_MILLISECONDS),
 	});
 	if (!response.ok) throw new Error(`The OpenAI token exchange answered ${response.status}.`);
-	const body = (await response.json()) as { access_token?: unknown; expires_in?: unknown };
+	let body: { access_token?: unknown; expires_in?: unknown };
+	try {
+		body = (await response.json()) as { access_token?: unknown; expires_in?: unknown };
+	} catch {
+		throw new Error("The OpenAI token exchange answered with something that is not JSON.");
+	}
 	if (typeof body.access_token !== "string" || body.access_token.trim() === "") {
 		throw new Error("The OpenAI token exchange returned no access token.");
 	}
-	const lifetimeSeconds = typeof body.expires_in === "number" && body.expires_in > 0 ? body.expires_in : FEDERATION_DEFAULT_ACCESS_TOKEN_SECONDS;
+	const announcedLifetimeSeconds = typeof body.expires_in === "number" && body.expires_in > 0 ? body.expires_in : FEDERATION_SUBJECT_TOKEN_SECONDS;
+	const lifetimeSeconds = Math.min(announcedLifetimeSeconds, FEDERATION_SUBJECT_TOKEN_SECONDS);
 	return { accessToken: body.access_token, lifetimeSeconds };
 }
 
@@ -105,10 +121,7 @@ export async function refreshOpenAiApiKey(
 			const { accessToken, lifetimeSeconds } = await exchangeForAccessToken(identityProviderId, serviceAccountId, federation());
 			const changed = environment.OPENAI_API_KEY !== accessToken;
 			environment.OPENAI_API_KEY = accessToken;
-			heldKeyByEnvironment.set(environment, {
-				source: `federation:${serviceAccountId}`,
-				refreshAtMilliseconds: nowMilliseconds + (lifetimeSeconds * 1000) / 2,
-			});
+			recordHeldKey(environment, "federation", nowMilliseconds + (lifetimeSeconds * 1000) / 2);
 			return changed;
 		}
 	}
@@ -120,7 +133,7 @@ export async function refreshOpenAiApiKey(
 	}
 	const changed = environment.OPENAI_API_KEY !== value;
 	environment.OPENAI_API_KEY = value;
-	heldKeyByEnvironment.set(environment, { source: parameterName, refreshAtMilliseconds: nowMilliseconds + OPENAI_API_KEY_MAXIMUM_AGE_MILLISECONDS });
+	recordHeldKey(environment, "stored_key", nowMilliseconds + OPENAI_API_KEY_MAXIMUM_AGE_MILLISECONDS);
 	return changed;
 }
 
@@ -145,4 +158,21 @@ export async function ensureFreshOpenAiApiKey(
 		if (previous === undefined) throw error;
 		console.log(JSON.stringify({ component: "openai-key", event: "refresh_failed_keeping_held_key", errorName: error instanceof Error ? error.name : "unknown" }));
 	}
+}
+
+/**
+ * Keep the credential fresh while long work runs inside one invocation, such as a turn that outlasts a federated token.
+ *
+ * @returns A function that stops the renewal.
+ */
+export function keepOpenAiApiKeyFresh(
+	environment: Record<string, string | undefined> = process.env,
+	reader: ParameterReader = new SSMClient({}),
+	federation: () => OpenAiFederationDependencies = defaultOpenAiFederationDependencies,
+): () => void {
+	const timer = setInterval(() => {
+		void ensureFreshOpenAiApiKey(environment, reader, Date.now(), federation).catch(() => undefined);
+	}, OPENAI_FEDERATION_RENEWAL_CHECK_MILLISECONDS);
+	timer.unref();
+	return () => clearInterval(timer);
 }

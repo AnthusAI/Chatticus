@@ -238,7 +238,7 @@ describe("ControlPlaneStack", () => {
 
   it("lets only the FrontDoor, the executor and the model key probe read the OpenAI key parameter", () => {
     const parameterName = "/chatticus/development/thin-turn/openai-api-key";
-    for (const fragment of ["TypeScript front door", "TurnRuns consumer", "stored model key"]) {
+    for (const fragment of ["TypeScript front door", "TurnRuns consumer", "credential in use"]) {
       const variables = functionByDescription(development, fragment).Environment.Variables;
       assert.equal(variables.OPENAI_API_KEY_PARAMETER, parameterName);
     }
@@ -253,8 +253,17 @@ describe("ControlPlaneStack", () => {
     assert.equal(readers.length, 3);
     for (const reader of readers) {
       const document = JSON.stringify(reader.Properties.PolicyDocument);
-      assert.ok(document.includes("sts:GetWebIdentityToken"), "each reader may ask AWS for an identity token for OpenAI");
-      assert.ok(document.includes("https://api.openai.com/v1"), "and only for the OpenAI audience");
+      const statement = reader.Properties.PolicyDocument.Statement.find(
+        (candidate: { Action: unknown }) => candidate.Action === "sts:GetWebIdentityToken",
+      );
+      assert.ok(statement !== undefined, "each reader may ask AWS for an identity token for OpenAI");
+      assert.deepEqual(statement.Condition, {
+        "ForAllValues:StringEquals": { "sts:IdentityTokenAudience": ["https://api.openai.com/v1"] },
+        Null: { "sts:IdentityTokenAudience": "false" },
+        NumericLessThanEquals: { "sts:DurationSeconds": 300 },
+        StringEquals: { "sts:SigningAlgorithm": "ES384" },
+      });
+      assert.ok(document.length > 0);
     }
     const variables = functionByDescription(development, "TurnRuns consumer").Environment.Variables;
     assert.equal(variables.OPENAI_IDENTITY_PROVIDER_ID_PARAMETER, "/chatticus/development/thin-turn/openai-identity-provider-id");

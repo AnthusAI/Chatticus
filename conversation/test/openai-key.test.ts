@@ -19,7 +19,7 @@ function fakeReader(initialValue: string | undefined, valuesByName: Record<strin
 	};
 }
 
-function fakeFederation(accessTokens: string[], expiresIn = 3600) {
+function fakeFederation(accessTokens: string[], expiresIn = 300) {
 	const requests: { url: string; body: Record<string, string> }[] = [];
 	let subjectTokensIssued = 0;
 	return {
@@ -115,14 +115,14 @@ describe("federation", () => {
 		expect(OPENAI_FEDERATION_AUDIENCE).toBe("https://api.openai.com/v1");
 	});
 
-	it("renews the access token once half its lifetime has passed", async () => {
+	it("renews the access token once half of its five minute lifetime has passed", async () => {
 		const environment: Record<string, string | undefined> = FEDERATION_ENVIRONMENT();
-		const federation = fakeFederation(["access-one", "access-two"], 3600);
+		const federation = fakeFederation(["access-one", "access-two"]);
 		const reader = fakeReader("stored", FEDERATION_VALUES);
 		await ensureFreshOpenAiApiKey(environment, reader, 0, federation.dependencies);
-		await ensureFreshOpenAiApiKey(environment, reader, 1799 * 1000, federation.dependencies);
+		await ensureFreshOpenAiApiKey(environment, reader, 149 * 1000, federation.dependencies);
 		expect(environment.OPENAI_API_KEY).toBe("access-one");
-		await ensureFreshOpenAiApiKey(environment, reader, 1800 * 1000, federation.dependencies);
+		await ensureFreshOpenAiApiKey(environment, reader, 150 * 1000, federation.dependencies);
 		expect(environment.OPENAI_API_KEY).toBe("access-two");
 	});
 
@@ -138,5 +138,36 @@ describe("federation", () => {
 		const environment: Record<string, string | undefined> = FEDERATION_ENVIRONMENT();
 		const refusing = () => ({ subjectToken: async () => "s", fetch: (async () => new Response("{}", { status: 403 })) as unknown as typeof fetch });
 		await expect(refreshOpenAiApiKey(environment, fakeReader("stored", FEDERATION_VALUES), 0, refusing)).rejects.toThrow("answered 403");
+	});
+
+	it("never holds a token longer than the identity token it came from, whatever OpenAI announces", async () => {
+		const environment: Record<string, string | undefined> = FEDERATION_ENVIRONMENT();
+		const federation = fakeFederation(["access-one", "access-two"], 86400);
+		const reader = fakeReader("stored", FEDERATION_VALUES);
+		await ensureFreshOpenAiApiKey(environment, reader, 0, federation.dependencies);
+		await ensureFreshOpenAiApiKey(environment, reader, 150 * 1000, federation.dependencies);
+		expect(environment.OPENAI_API_KEY).toBe("access-two");
+	});
+
+	it("keeps the held token when a renewal is refused", async () => {
+		const environment: Record<string, string | undefined> = FEDERATION_ENVIRONMENT();
+		const reader = fakeReader("stored", FEDERATION_VALUES);
+		await ensureFreshOpenAiApiKey(environment, reader, 0, fakeFederation(["access-one"]).dependencies);
+		const refusing = () => ({ subjectToken: async () => "s", fetch: (async () => new Response("{}", { status: 500 })) as unknown as typeof fetch });
+		await ensureFreshOpenAiApiKey(environment, reader, 150 * 1000, refusing);
+		expect(environment.OPENAI_API_KEY).toBe("access-one");
+	});
+
+	it("fails clearly when the answer is not JSON", async () => {
+		const environment: Record<string, string | undefined> = FEDERATION_ENVIRONMENT();
+		const notJson = () => ({ subjectToken: async () => "s", fetch: (async () => new Response("<html>", { status: 200 })) as unknown as typeof fetch });
+		await expect(refreshOpenAiApiKey(environment, fakeReader("stored", FEDERATION_VALUES), 0, notJson)).rejects.toThrow("not JSON");
+	});
+
+	it("goes back to the stored key at the next renewal when a federation parameter is blanked", async () => {
+		const environment: Record<string, string | undefined> = FEDERATION_ENVIRONMENT();
+		await ensureFreshOpenAiApiKey(environment, fakeReader("stored", FEDERATION_VALUES), 0, fakeFederation(["access-one"]).dependencies);
+		await ensureFreshOpenAiApiKey(environment, fakeReader("stored"), 150 * 1000, fakeFederation(["never"]).dependencies);
+		expect(environment.OPENAI_API_KEY).toBe("stored");
 	});
 });

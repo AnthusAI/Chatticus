@@ -4,7 +4,7 @@ The target is no long-lived OpenAI key at all: each environment's functions trad
 
 ## OpenAI Federation
 
-How it works: the function's IAM role calls `sts:GetWebIdentityToken` (audience `https://api.openai.com/v1`, ES384, 300 seconds), posts that token to `https://auth.openai.com/oauth/token` as an OAuth token exchange naming the identity provider and service account, and receives an access token that is used as the bearer credential. The code is `conversation/src/lambdas/openai-key.ts`; it holds the token in `OPENAI_API_KEY` and renews it at half its lifetime, so Pi and the model gateway need no change and the code carries across a Pi upgrade.
+How it works: the function's IAM role calls `sts:GetWebIdentityToken` (audience `https://api.openai.com/v1`, ES384, 300 seconds), posts that token to `https://auth.openai.com/oauth/token` as an OAuth token exchange naming the identity provider and service account, and receives an access token that is used as the bearer credential. The code is `conversation/src/lambdas/openai-key.ts`; it holds the token in `OPENAI_API_KEY` and renews it at half its lifetime (the token lives at most the five minutes of the AWS identity token it came from, so a timer renews it during long turns and the front door renews it on each request), so Pi and the model gateway need no change and the code carries across a Pi upgrade.
 
 An environment uses federation when both SSM String parameters hold values, and the stored key otherwise:
 
@@ -20,7 +20,7 @@ One-time setup, from the owner's Mac (profile `chatticus-production`):
 3. In OpenAI, create a project service account per environment and map it to that environment's function roles by the `sub` claim (the role ARN). Use one service account per environment so spend stays separate.
 4. Store the two ids in the parameters above, one pair per environment.
 
-Switching back: delete or blank either parameter; functions use the stored key within five minutes.
+Switching back: delete or blank either parameter; functions use the stored key at their next renewal. Each function logs a `credential_source` line (`federation` or `stored_key`) when its source changes, and the model key probe tests whichever credential is in use. A function that cannot get a model credential at cold start still serves every non-model route.
 
 # Stored key rotation
 
