@@ -1,3 +1,9 @@
+## [0.55.0](https://github.com/AnthusAI/Chatticus/compare/v0.54.0...v0.55.0) (2026-12-26)
+
+### Features
+
+* accept Pi Roam style plugin.json with a chatticus.json sidecar for panel plugins ([0f62f16](https://github.com/AnthusAI/Chatticus/commit/0f62f16bb84729ab2374f022cd0e34d54a4c1733))
+
 ## [0.54.0](https://github.com/AnthusAI/Chatticus/compare/v0.53.0...v0.54.0) (2026-12-12)
 
 ### Features
