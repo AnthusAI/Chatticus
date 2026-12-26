@@ -10,8 +10,9 @@ export const DOGWOOD_TOOL_INPUT_FIELDS: Readonly<Record<string, readonly { reado
 	write_workspace: [{ name: "path", required: true }],
 	edit_workspace: [{ name: "path", required: true }],
 	run_terminal: [
-		{ name: "command", required: true },
+		{ name: "command", required: false },
 		{ name: "cwd", required: false },
+		{ name: "program", required: false },
 	],
 	browse: [{ name: "url", required: true }],
 	request_computer_capability: [
@@ -24,6 +25,24 @@ export const DOGWOOD_TOOL_INPUT_FIELDS: Readonly<Record<string, readonly { reado
 		{ name: "origin", required: false },
 	],
 };
+
+/** Arguments a rule may read while a call is decided but that policy history never stores, because they hold what people typed. */
+const ARGUMENTS_NEVER_STORED: Readonly<Record<string, readonly string[]>> = {
+	run_terminal: ["command", "cwd"],
+};
+
+const KNOWN_PROGRAM_NAMES: ReadonlySet<string> = new Set([
+	"awk", "bash", "cat", "cd", "chmod", "cp", "curl", "cut", "date", "diff", "echo", "env", "find", "git", "grep", "gzip", "head", "jq", "ls",
+	"make", "mkdir", "mv", "node", "npm", "npx", "pip", "pip3", "pnpm", "python", "python3", "rm", "sed", "sh", "sort", "tail", "tar", "touch",
+	"uniq", "unzip", "wc", "wget", "yarn", "zip",
+]);
+
+/** The name of the program a terminal command starts when it is a well-known one, otherwise "other". A name is never stored as typed, so a token in the first word cannot reach history. */
+export function programNameOfCommand(command: string): string {
+	const firstWord = command.trim().split(/\s+/)[0] ?? "";
+	const baseName = firstWord.split("/").pop() ?? "";
+	return KNOWN_PROGRAM_NAMES.has(baseName) ? baseName : "other";
+}
 
 /** The longest value of one argument that policy history keeps. */
 export const MAXIMUM_LOGGED_ARGUMENT_CHARACTERS = 1000;
@@ -63,8 +82,8 @@ export function buildToolActionSchema(): string {
 	return `namespace ${POLICY_NAMESPACE} {\n  entity Agent;\n  entity Procedure;\n${actions.join("\n")}\n}`;
 }
 
-/** The arguments of a call restricted to the fields of its tool and trimmed to the history limit, or null for an unknown tool. */
-export function loggedInputOfCall(toolName: string, toolArguments: Readonly<Record<string, string>>): Record<string, string> | null {
+/** The arguments a rule can read for a call: the tool's fields trimmed to the limit, plus the program of a terminal command. Null for an unknown tool. */
+export function contextInputOfCall(toolName: string, toolArguments: Readonly<Record<string, string>>): Record<string, string> | null {
 	const fields = DOGWOOD_TOOL_INPUT_FIELDS[toolName];
 	if (fields === undefined) return null;
 	const input: Record<string, string> = {};
@@ -72,5 +91,14 @@ export function loggedInputOfCall(toolName: string, toolArguments: Readonly<Reco
 		const value = toolArguments[field.name];
 		if (value !== undefined) input[field.name] = value.slice(0, MAXIMUM_LOGGED_ARGUMENT_CHARACTERS);
 	}
+	if (toolName === "run_terminal") input["program"] = programNameOfCommand(toolArguments["command"] ?? "");
+	return input;
+}
+
+/** The part of a call's arguments that policy history stores. Null for an unknown tool. */
+export function loggedInputOfCall(toolName: string, toolArguments: Readonly<Record<string, string>>): Record<string, string> | null {
+	const input = contextInputOfCall(toolName, toolArguments);
+	if (input === null) return null;
+	for (const neverStored of ARGUMENTS_NEVER_STORED[toolName] ?? []) delete input[neverStored];
 	return input;
 }

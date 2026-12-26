@@ -27,6 +27,18 @@ when temporal {
     )) > 3
 };
 
+@id("outsiders_cannot_run_terminal")
+forbid(principal, action == Tactus::Action::"tool.run_terminal", resource)
+when { context.operator.role != "owner" && context.operator.role != "member" };
+
+@id("cap_terminal_commands_per_hour")
+forbid(principal, action == Tactus::Action::"tool.run_terminal", resource)
+when temporal {
+    (count for (t: Timepoint). where (
+        formerly within 1h (Tactus::Action::"tool.run_terminal"::request{ input.program: * } && tp(t))
+    )) > 300
+};
+
 @id("cap_browses_per_hour")
 forbid(principal, action == Tactus::Action::"tool.browse", resource)
 when temporal {

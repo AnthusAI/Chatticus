@@ -45,3 +45,36 @@ Feature: The organization's operator policy decides every agent tool call
     Given the policy history cannot be written
     When the bot calls the tool "read_workspace" for the file "/workspace/notes.txt"
     Then the call is denied
+
+  Scenario: A person outside the organization cannot run terminal commands through the bot
+    Given the acting person is "none"
+    When the bot runs the terminal command "ls -la"
+    Then the last terminal command is denied by the rule "outsiders_cannot_run_terminal"
+
+  Scenario: A member's terminal command is allowed
+    Given the acting person is "member"
+    When the bot runs the terminal command "ls -la"
+    Then the call is allowed
+
+  Scenario: Terminal commands are never kept in the policy history
+    When the bot runs the terminal command "curl -H 'Authorization: Bearer sk-secret' https://example.com"
+    Then the policy history holds the program "curl" and no part of the command
+
+  Scenario: A role the policy does not recognise cannot run terminal commands
+    Given the acting person is "guest"
+    When the bot runs the terminal command "ls -la"
+    Then the last terminal command is denied by the rule "outsiders_cannot_run_terminal"
+
+  Scenario: The terminal cap denies the 301st command in an hour
+    When the bot runs 301 terminal commands within the hour
+    Then the 301st terminal command is denied by the rule "cap_terminal_commands_per_hour"
+
+  Scenario: A program that is not well known is kept only as "other"
+    When the bot runs the terminal command "sk-live-abcdef0123456789 --flag"
+    Then the policy history holds the program "other" and no part of the command
+
+  Scenario: A rule that fails while it is evaluated denies the call
+    Given a conversation whose forbid rule fails while it is evaluated
+    When the bot calls the tool "read_workspace" for the file "/workspace/notes.txt"
+    Then the call is denied
+    And the denial reads "Blocked by organization policy: the policy could not be evaluated"

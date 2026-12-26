@@ -5,7 +5,7 @@ import {
 	type PolicyHistoryScope,
 	type PolicyHistoryStore,
 } from "./policy-history-store.ts";
-import { actionIdentifierOfTool, buildToolActionSchema, loggedInputOfCall, type OperatorFacts, operatorContextOf, POLICY_NAMESPACE } from "./tool-action-schema.ts";
+import { actionIdentifierOfTool, buildToolActionSchema, contextInputOfCall, loggedInputOfCall, type OperatorFacts, operatorContextOf, POLICY_NAMESPACE } from "./tool-action-schema.ts";
 import { recordOperatorPolicyUnavailableMetric } from "../../turn/turn-outcome-metric.ts";
 
 /** The answer of the operator policy for one tool call. */
@@ -65,21 +65,27 @@ export class OperatorPolicyDecider {
 	 * @returns Allowed, or denied with the reason and the ids of the rules that decided.
 	 */
 	async decide(toolName: string, toolArguments: Readonly<Record<string, string>>): Promise<OperatorPolicyVerdict> {
-		const input = loggedInputOfCall(toolName, toolArguments);
-		if (input === null) return { allowed: false, reason: POLICY_UNKNOWN_TOOL_REASON, ruleIdentifiers: [] };
+		const input = contextInputOfCall(toolName, toolArguments);
+		const loggedInput = loggedInputOfCall(toolName, toolArguments);
+		if (input === null || loggedInput === null) return { allowed: false, reason: POLICY_UNKNOWN_TOOL_REASON, ruleIdentifiers: [] };
 		try {
 			const authorizer = await this.liveAuthorizer();
 			const facts = await this.dependencies.resolveFacts();
 			const occurredAt = this.dependencies.now();
 			const timestampSeconds = Math.max(Math.floor(occurredAt.getTime() / 1000), this.lastTimestampSeconds);
 			this.lastTimestampSeconds = timestampSeconds;
-			const decision = authorizer.isAuthorized(this.eventOf(toolName, input, timestampSeconds, facts));
+			const decision = authorizer.isAuthorized(this.eventOf(toolName, input, loggedInput, timestampSeconds, facts));
 			await this.dependencies.store.append(this.dependencies.scope, {
 				eventId: this.dependencies.newEventIdentifier(),
 				actionName: toolName,
-				input,
+				input: loggedInput,
 				occurredAtMilliseconds: Math.max(occurredAt.getTime(), timestampSeconds * 1000),
 			});
+			if (decision !== undefined && decision.errors.length > 0) {
+				console.error(JSON.stringify({ event: "operator_policy_rule_error", turn_id: this.dependencies.turnId, tool: toolName, errors: decision.errors.length }));
+				recordOperatorPolicyUnavailableMetric();
+				return { allowed: false, reason: POLICY_UNAVAILABLE_REASON, ruleIdentifiers: [] };
+			}
 			if (decision === undefined || !decision.allowed) {
 				const ruleIdentifiers = (decision?.determining_rules ?? []).flatMap((index) => this.ruleIdentifiers[index] ?? []);
 				return { allowed: false, reason: ruleIdentifiers.length === 0 ? POLICY_UNAVAILABLE_REASON : blockedByRuleReason(ruleIdentifiers), ruleIdentifiers };
@@ -116,7 +122,7 @@ export class OperatorPolicyDecider {
 			for (const recorded of await this.dependencies.store.readSince(this.dependencies.scope, windowStart)) {
 				const timestampSeconds = Math.max(Math.floor(recorded.occurredAtMilliseconds / 1000), this.lastTimestampSeconds);
 				this.lastTimestampSeconds = timestampSeconds;
-				authorizer.isAuthorized(this.eventOf(recorded.actionName, recorded.input, timestampSeconds, null));
+				authorizer.isAuthorized(this.eventOf(recorded.actionName, recorded.input, recorded.input, timestampSeconds, null));
 			}
 		} catch (error) {
 			authorizer.free();
@@ -125,7 +131,7 @@ export class OperatorPolicyDecider {
 		return authorizer;
 	}
 
-	private eventOf(toolName: string, input: Readonly<Record<string, string>>, timestampSeconds: number, facts: OperatorFacts | null) {
+	private eventOf(toolName: string, input: Readonly<Record<string, string>>, loggedInput: Readonly<Record<string, string>>, timestampSeconds: number, facts: OperatorFacts | null) {
 		const principal = { type: `${POLICY_NAMESPACE}::Agent`, id: this.dependencies.scope.botId };
 		const resource = { type: `${POLICY_NAMESPACE}::Procedure`, id: this.dependencies.turnId };
 		return {
@@ -134,7 +140,7 @@ export class OperatorPolicyDecider {
 			timestamp: timestampSeconds,
 			principal,
 			resource,
-			logged: { input: { ...input } },
+			logged: { input: { ...loggedInput } },
 			context: { input: { ...input }, operator: operatorContextOf(facts ?? REPLAY_FACTS) },
 			entities: [principal, resource],
 		};
