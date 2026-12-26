@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { parsePanelPluginManifest } from "./panel-plugin-manifest";
+import { chatticusSidecarUrlFor, parsePanelPluginManifest, parseRoamStylePanelPluginManifest } from "./panel-plugin-manifest";
 
 const validManifest = {
   id: "kanbus",
@@ -66,5 +66,52 @@ describe("panel plugin manifest", () => {
   it("rejects values that are not objects", () => {
     assert.deepEqual(problemsOf(null), ["The manifest must be a JSON object."]);
     assert.deepEqual(problemsOf([]), ["The manifest must be a JSON object."]);
+  });
+
+  describe("Pi Roam style plugin.json", () => {
+    const roamPluginJson = {
+      $schema: "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+      name: "acme.polls",
+      version: "0.2.0",
+      title: "Polls",
+      description: "Polls that agents and people answer together.",
+      icon: "how_to_vote",
+      requires: ["acme.people"],
+      default: "off",
+    };
+    const chatticusSidecar = {
+      entry: "https://plugins.example/polls/0.2.0/index.js",
+      elements: { panel: "polls-panel" },
+      sizes: ["split", "full"],
+      handles: ["acme.polls.poll"],
+      permissions: ["workspace.files.read"],
+    };
+
+    it("takes identity, title and description from plugin.json and the rest from chatticus.json", () => {
+      const result = parseRoamStylePanelPluginManifest(roamPluginJson, chatticusSidecar);
+      assert.equal(result.ok, true);
+      if (result.ok) {
+        assert.equal(result.manifest.id, "acme.polls");
+        assert.equal(result.manifest.name, "Polls");
+        assert.equal(result.manifest.description, "Polls that agents and people answer together.");
+        assert.deepEqual(result.manifest.requires, ["acme.people"]);
+        assert.equal(result.manifest.enabledByDefault, false);
+        assert.deepEqual(result.manifest.handles, ["acme.polls.poll"]);
+      }
+    });
+
+    it("refuses a plugin.json without its chatticus.json parts", () => {
+      const result = parseRoamStylePanelPluginManifest(roamPluginJson, {});
+      assert.equal(result.ok, false);
+    });
+
+    it("refuses a default that is neither on nor off", () => {
+      assert.match(problemsOf({ ...validManifest, default: "maybe" }).join(" "), /default/);
+    });
+
+    it("finds chatticus.json next to plugin.json", () => {
+      assert.equal(chatticusSidecarUrlFor("https://plugins.example/polls/plugin.json"), "https://plugins.example/polls/chatticus.json");
+      assert.equal(chatticusSidecarUrlFor("https://plugins.example/polls/manifest.json"), null);
+    });
   });
 });

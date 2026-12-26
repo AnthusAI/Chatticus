@@ -8,6 +8,7 @@ function corePanelPluginManifest(id: CorePanelPluginId, name: string, icon: stri
   return {
     id,
     name,
+    description: null,
     icon,
     version: "1.0.0",
     entry: null,
@@ -16,6 +17,8 @@ function corePanelPluginManifest(id: CorePanelPluginId, name: string, icon: stri
     sizes: ["split", "full"],
     handles,
     permissions: [],
+    requires: [],
+    enabledByDefault: true,
   };
 }
 

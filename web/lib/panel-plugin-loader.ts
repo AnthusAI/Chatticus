@@ -1,4 +1,11 @@
-import { parsePanelPluginManifest, type PanelPluginManifest } from "./panel-plugin-manifest";
+import {
+  chatticusSidecarUrlFor,
+  isRoamStylePluginManifest,
+  parsePanelPluginManifest,
+  parseRoamStylePanelPluginManifest,
+  type PanelPluginManifest,
+  type PanelPluginManifestParseResult,
+} from "./panel-plugin-manifest";
 
 export type PanelPluginModuleImporter = (entry: string) => Promise<unknown>;
 
@@ -72,6 +79,14 @@ export function createPanelPluginLoader(dependencies: {
   };
 }
 
+async function parseFetchedManifest(manifestUrl: string, fetchJson: (url: string) => Promise<unknown>): Promise<PanelPluginManifestParseResult> {
+  const raw = await fetchJson(manifestUrl);
+  if (!isRoamStylePluginManifest(raw)) return parsePanelPluginManifest(raw);
+  const sidecarUrl = chatticusSidecarUrlFor(manifestUrl);
+  if (sidecarUrl === null) return { ok: false, problems: ["a plugin.json manifest must be served from a URL ending in /plugin.json."] };
+  return parseRoamStylePanelPluginManifest(raw, await fetchJson(sidecarUrl));
+}
+
 export async function fetchPanelPluginManifests(
   manifestUrls: readonly string[],
   fetchJson: (url: string) => Promise<unknown>,
@@ -80,7 +95,7 @@ export async function fetchPanelPluginManifests(
   const problems: string[] = [];
   for (const manifestUrl of manifestUrls) {
     try {
-      const parsed = parsePanelPluginManifest(await fetchJson(manifestUrl));
+      const parsed = await parseFetchedManifest(manifestUrl, fetchJson);
       if (parsed.ok) manifests.push(parsed.manifest);
       else problems.push(`${manifestUrl}: ${parsed.problems.join(" ")}`);
     } catch (error) {

@@ -106,4 +106,14 @@ describe("fetching panel plugin manifests", () => {
     assert.match(problems[0], /^\/b\.json: /);
     assert.equal(problems[1], "/missing.json: 404");
   });
+
+  it("combines a Pi Roam style plugin.json with the chatticus.json beside it", async () => {
+    const documents: Record<string, unknown> = {
+      "https://plugins.example/polls/plugin.json": { name: "acme.polls", version: "1.0.0", title: "Polls", description: "Polls." },
+      "https://plugins.example/polls/chatticus.json": { elements: { panel: "polls-panel" }, sizes: ["split"] },
+    };
+    const { manifests, problems } = await fetchPanelPluginManifests(["https://plugins.example/polls/plugin.json"], async (url) => documents[url]);
+    assert.deepEqual(problems, []);
+    assert.deepEqual(manifests.map((manifest) => [manifest.id, manifest.name]), [["acme.polls", "Polls"]]);
+  });
 });
