@@ -135,3 +135,22 @@ Then("the call is denied", function (this: ChatticusWorld) {
 Then("the call is allowed", function (this: ChatticusWorld) {
 	assert.equal(scenarioOf(this).verdicts.at(-1)?.allowed, true);
 });
+
+When("the bot runs the terminal command {string}", async function (this: ChatticusWorld, command: string) {
+	const scenario = scenarioOf(this);
+	scenario.clock.advanceSeconds(1);
+	scenario.verdicts.push(await scenario.decider.decide("run_terminal", { command, cwd: "/workspace" }));
+});
+
+Then("the last terminal command is denied by the rule {string}", function (this: ChatticusWorld, ruleIdentifier: string) {
+	const verdict = scenarioOf(this).verdicts.at(-1);
+	assert.ok(verdict && !verdict.allowed, "The last terminal command was not denied.");
+	assert.deepEqual(verdict.ruleIdentifiers, [ruleIdentifier]);
+});
+
+Then("the policy history holds the program {string} and no part of the command", async function (this: ChatticusWorld, program: string) {
+	const events = await scenarioOf(this).store.readSince({ tenantId: "anthus", botId: "ada", channelId: "general" }, 0);
+	assert.equal(events.length, 1);
+	assert.deepEqual(events[0]?.input, { program });
+	assert.ok(!JSON.stringify(events).includes("secret"));
+});

@@ -45,3 +45,17 @@ Feature: The organization's operator policy decides every agent tool call
     Given the policy history cannot be written
     When the bot calls the tool "read_workspace" for the file "/workspace/notes.txt"
     Then the call is denied
+
+  Scenario: A person outside the organization cannot run terminal commands through the bot
+    Given the acting person is "none"
+    When the bot runs the terminal command "ls -la"
+    Then the last terminal command is denied by the rule "outsiders_cannot_run_terminal"
+
+  Scenario: A member's terminal command is allowed
+    Given the acting person is "member"
+    When the bot runs the terminal command "ls -la"
+    Then the call is allowed
+
+  Scenario: Terminal commands are never kept in the policy history
+    When the bot runs the terminal command "curl -H 'Authorization: Bearer sk-secret' https://example.com"
+    Then the policy history holds the program "curl" and no part of the command
