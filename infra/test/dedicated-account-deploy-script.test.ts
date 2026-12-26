@@ -28,6 +28,12 @@ describe("deploy-chatticus-dedicated-account.sh", () => {
     assert.doesNotMatch(contents, /\b\d{12}\b/);
   });
 
+  it("synthesizes every stack but the control plane with computerHostStart=noop, so a Computers deploy never needs its own outputs first", () => {
+    assert.match(contents, /if \[ "\$2" != "control-plane" \]; then\s+COMPUTER_START_CDK_CONTEXT="-c computerHostStart=noop"/);
+    const synthLine = contents.split("\n").find((line) => line.includes("npx cdk synth"));
+    assert.ok(synthLine?.includes("${COMPUTER_START_CDK_CONTEXT}"));
+  });
+
   it("sources the budgets context so the budget stack is never deployed without its settings", () => {
     assert.match(contents, /\. \.\/budgets-deploy-context\.sh/);
   });

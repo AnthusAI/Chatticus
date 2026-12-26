@@ -1,0 +1,25 @@
+{
+  "id": "chatticus-68e8cb4b-88d6-4a3f-ba76-635479344232",
+  "title": "Add a script that clears the operator policy history of an organization",
+  "description": "Found by the independent review of PR 685. docs/OPERATOR_POLICY.md says policy history must be cleared before rolling back past the version that skips undeclared actions on replay, but nothing in the repository clears it. Add a script (run on the Mac with the AWS profile) that deletes the policy-history items of one organization, or of all organizations, from the messaging table. Review comment: https://github.com/AnthusAI/Chatticus/pull/685#issuecomment-8104979990",
+  "type": "task",
+  "status": "open",
+  "priority": 3,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-8e189109-3771-4d4d-a100-1ce850641d27",
+  "labels": [],
+  "dependencies": [],
+  "comments": [],
+  "created_at": "2026-12-26T22:32:59.103302Z",
+  "updated_at": "2026-12-26T22:32:59.103831Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-sonnet-5-5",
+    "name": "Chatticus"
+  }
+}

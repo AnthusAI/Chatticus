@@ -37,7 +37,7 @@ interface TemplateResource {
 type SynthesizedTemplates = Record<string, { Resources?: Record<string, TemplateResource> }>;
 
 function synthesizeEnvironmentInSharedAccount(environment: ChatticusCloudEnvironment): SynthesizedTemplates {
-  const app = new cdk.App();
+  const app = new cdk.App({ context: { computerHostStart: "noop" } });
   buildDedicatedAccountStacks(app, {
     env: PRODUCTION_ACCOUNT_ENV,
     environmentName: environment,
@@ -424,7 +424,7 @@ describe("development's stacks are pinned to the committed templates of the shar
   const DEVELOPMENT_ENV = { region: "us-east-1" };
   const cdkJsonContext = JSON.parse(readFileSync(join(__dirname, "..", "cdk.json"), "utf8")).context as Record<string, unknown>;
 
-  const developmentApp = new cdk.App({ context: cdkJsonContext });
+  const developmentApp = new cdk.App({ context: { computerHostStart: "noop", ...cdkJsonContext } });
   buildDedicatedAccountStacks(developmentApp, {
     env: DEVELOPMENT_ENV,
     environmentName: "development",
@@ -484,7 +484,7 @@ describe("production keeps the stacks, logical ids and resource names it was dep
   const PRODUCTION_ENV = { region: "us-east-1" };
   const cdkJsonContext = JSON.parse(readFileSync(join(__dirname, "..", "cdk.json"), "utf8")).context as Record<string, unknown>;
 
-  const productionApp = new cdk.App({ context: cdkJsonContext });
+  const productionApp = new cdk.App({ context: { computerHostStart: "noop", ...cdkJsonContext } });
   buildDedicatedAccountStacks(productionApp, {
     env: PRODUCTION_ENV,
     environmentName: "production",

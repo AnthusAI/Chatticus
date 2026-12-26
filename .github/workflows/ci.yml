@@ -39,7 +39,7 @@ jobs:
         working-directory: infra
         env:
           CHATTICUS_STUB_WEB_BUNDLE: "1"
-        run: npx cdk synth
+        run: npx cdk synth -c computerHostStart=noop
 
   web:
     runs-on: ubuntu-latest

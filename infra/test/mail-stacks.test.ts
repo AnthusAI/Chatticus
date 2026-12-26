@@ -25,7 +25,7 @@ import { CHANNEL_MESSAGE_CREATED } from "../../conversation/src/channels/events"
 const ENV = { account: "444444444444", region: "us-east-1" };
 
 function build(environmentName: ChatticusCloudEnvironment): cdk.App {
-  const app = new cdk.App();
+  const app = new cdk.App({ context: { computerHostStart: "noop" } });
   buildDedicatedAccountStacks(app, {
     env: ENV,
     environmentName,
@@ -352,7 +352,7 @@ describe("what the mail stacks must never contain", () => {
 
 describe("the deploy role reads the mail stacks and gets no new permission", () => {
   function allowedStackReads(environment: ChatticusCloudEnvironment): string {
-    const app = new cdk.App();
+    const app = new cdk.App({ context: { computerHostStart: "noop" } });
     const stack = new AccountGitHubDeployStack(app, `Deploy${environment}`, { env: ENV, githubEnvironment: environment });
     const statements = Object.values(Template.fromStack(stack).findResources("AWS::IAM::Policy")).flatMap(
       (policy) =>
@@ -377,7 +377,7 @@ describe("the deploy role reads the mail stacks and gets no new permission", () 
   });
 
   it("adds no SES, Route 53 or S3 action to the deploy role: those calls run under the CDK bootstrap roles", () => {
-    const app = new cdk.App();
+    const app = new cdk.App({ context: { computerHostStart: "noop" } });
     const stack = new AccountGitHubDeployStack(app, "DeployDevelopmentPermissions", { env: ENV, githubEnvironment: "development" });
     const text = JSON.stringify(Template.fromStack(stack).toJSON());
     assert.doesNotMatch(text, /"ses:|"route53:|"s3:/);

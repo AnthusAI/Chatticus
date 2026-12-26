@@ -1,0 +1,25 @@
+{
+  "id": "chatticus-30498bbb-2f8a-4a8d-81be-1b87a4eef4a2",
+  "title": "chat/runtime-dist is stale and nothing checks it against its sources",
+  "description": "Found by the independent review of PR 684. chat/runtime-dist still holds text such as 'immutable approval required' that the sources no longer produce, and develop's copy is stale too. Rebuild it and add a CI check that fails when the committed build differs from a fresh build. Review comment: https://github.com/AnthusAI/Chatticus/pull/684#issuecomment-8104667253",
+  "type": "bug",
+  "status": "open",
+  "priority": 3,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-8e189109-3771-4d4d-a100-1ce850641d27",
+  "labels": [],
+  "dependencies": [],
+  "comments": [],
+  "created_at": "2026-12-26T22:20:52.512494Z",
+  "updated_at": "2026-12-26T22:20:52.513868Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-sonnet-5-5",
+    "name": "Chatticus"
+  }
+}

@@ -13,7 +13,8 @@ import {
 	type EnvironmentHostStarterOptions,
 } from "../computer/host-starter.ts";
 import { OwnerRuntimeStartDriver, OwnerStartDriver, ownerStartConfigFromEnvironment, type OwnerStartPorts } from "../computer/owner-start-driver.ts";
-import { type ComputerStarterDependencies, type ComputerStartJob, handleComputerStartJob } from "../domain/computer-start.ts";
+import { type ComputerStarterDependencies, type ComputerStartJob, type HostStartDriver, handleComputerStartJob } from "../domain/computer-start.ts";
+import { OrganizationComputerNotSetUpError } from "../http/errors.ts";
 import { DEFAULT_HEARTBEAT_TIMEOUT_SECONDS, registerWorker } from "../domain/workers.ts";
 import { DynamoComputerActionStore } from "../store/action-store.ts";
 import { DynamoMessagingStore } from "../store/dynamo-messaging-store.ts";
@@ -65,6 +66,15 @@ async function readParameterValue(parameters: StarterParameterReader, parameterN
 	if (value === "") throw new Error(`The parameter ${parameterName} has no value.`);
 	return value;
 }
+
+const hostStarterNotConfiguredDriver: HostStartDriver = {
+	async start(): Promise<void> {
+		throw new OrganizationComputerNotSetUpError(
+			"host_starter_not_configured",
+			"CHATTICUS_HOST_STARTER is not ecs, so this deployment has no way to start a computer.",
+		);
+	},
+};
 
 let cachedDependencies: ComputerStarterDependencies | null = null;
 let cachedDependenciesComposedAtMilliseconds = 0;
@@ -125,7 +135,7 @@ export async function composeComputerStarterDependencies(
 		return organization;
 	};
 	const hostWorkerDriver = hostStartDriverFor(hostStarterFromEnvironment(organizationOf, hostEnvironment, hostStarterOptions));
-	let driver = hostWorkerDriver;
+	let driver: HostStartDriver = isEcsHostStarterSelected(processEnvironment) ? hostWorkerDriver : hostStarterNotConfiguredDriver;
 	if (isEcsHostStarterSelected(processEnvironment)) {
 		const signingKey = await readParameterValue(clients.parameters, requiredEnvironment("CHATTICUS_MODEL_GATEWAY_SIGNING_KEY_PARAMETER_NAME"));
 		const config = ownerStartConfigFromEnvironment(processEnvironment, { signingKey });

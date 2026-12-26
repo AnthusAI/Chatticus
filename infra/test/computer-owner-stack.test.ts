@@ -235,15 +235,32 @@ describe("ControlPlane model gateway signing key", () => {
     }
   });
 
-  it("is not created outside development", () => {
+  it("is created in staging and production under the name of that environment", () => {
     for (const environmentName of ["staging", "production"] as const) {
-      const other = synthControlPlane(environmentName, { computerHostStart: "noop" });
-      assert.ok(!JSON.stringify(other.toJSON()).includes("ModelGatewaySigningKey"));
-      assert.ok(!JSON.stringify(other.toJSON()).includes("model-gateway"));
+      const template = synthControlPlane(environmentName, {
+        ...OWNER_CONTEXT,
+        computerOwnerTaskDefinition: `arn:aws:ecs:us-east-1:111111111111:task-definition/${ownerTaskDefinitionFamily(environmentName)}:1`,
+      });
+      assert.match(JSON.stringify(template.toJSON()), new RegExp(`/chatticus/${environmentName}/model-gateway/signing-key`));
       assert.equal(
-        functionVariables(other, "TypeScript front door").CHATTICUS_MODEL_GATEWAY_SIGNING_KEY_PARAMETER_NAME,
-        undefined,
+        functionVariables(template, "TypeScript front door").CHATTICUS_MODEL_GATEWAY_SIGNING_KEY_PARAMETER_NAME !== undefined,
+        true,
       );
+      assert.equal(functionVariables(template, "ComputerStartJobs consumer").CHATTICUS_HOST_STARTER, "ecs");
+      assert.equal(
+        functionVariables(template, "ComputerStartJobs consumer").CHATTICUS_OWNER_TASK_DEFINITION,
+        `arn:aws:ecs:us-east-1:111111111111:task-definition/${ownerTaskDefinitionFamily(environmentName)}:1`,
+      );
+    }
+  });
+
+  it("refuses to synthesize staging or production that could not start computers, unless noop is chosen", () => {
+    for (const environmentName of ["staging", "production"] as const) {
+      assert.throws(
+        () => synthControlPlane(environmentName, { computerEcsCluster: "", ...HOST_CONTEXT, computerEcrRepositoryUri: "" }),
+        /computerHostStart=noop/,
+      );
+      assert.throws(() => synthControlPlane(environmentName, HOST_CONTEXT), /computerHostStart=noop/);
     }
   });
 });
@@ -520,13 +537,12 @@ describe("ControlPlane credential broker and owner roles", () => {
     }
   });
 
-  it("wires nothing for the owner until the Computers stack outputs exist, and never outside development", () => {
+  it("wires nothing for the owner until the Computers stack outputs exist", () => {
     const hostOnly = synthControlPlane("development", HOST_CONTEXT);
     const variables = functionVariables(hostOnly, "ComputerStartJobs consumer");
     assert.equal(variables.CHATTICUS_HOST_STARTER, "ecs");
     assert.equal(variables.CHATTICUS_OWNER_TASK_DEFINITION, undefined);
-    const staging = synthControlPlane("staging", OWNER_CONTEXT);
-    for (const [label, absent] of [["without the owner outputs", hostOnly], ["outside development", staging]] as const) {
+    for (const [label, absent] of [["without the owner outputs", hostOnly]] as const) {
       const logicalIds = [
         ...Object.keys(resourcesOfType(absent, "AWS::IAM::Role")),
         ...Object.keys(resourcesOfType(absent, "AWS::Lambda::Function")),

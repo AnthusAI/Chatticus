@@ -86,6 +86,10 @@ export const COMPUTER_START_MAX_DELIVERIES = 3;
 export const COMPUTER_NOT_SET_UP_REASON =
 	"This organization has no computer set up yet. Ask your Chatticus operator to set one up, then send your message again.";
 
+/** What a person reads on a turn whose deployment has no way to start any computer. */
+export const COMPUTER_HOST_STARTER_NOT_CONFIGURED_REASON =
+	"This deployment cannot start computers yet: no host starter is configured. Ask your Chatticus operator to finish the computer setup for this environment, then send your message again.";
+
 /**
  * What a person reads on a turn whose organization is not enabled, so its computer will not start.
  *
@@ -183,7 +187,11 @@ async function attemptComputerStart(deps: ComputerStarterDependencies, job: Comp
 		await deps.store.releaseHostStartDispatch(job.tenantId, claim.hostStartGeneration);
 		if (error instanceof OrganizationComputerNotSetUpError) {
 			consoleLogEmitter({ tenant_id: job.tenantId, turn_id: job.turnId })("computer_start_refused", { reason_class: error.reasonClass });
-			await failParkedTurn(deps, job, COMPUTER_NOT_SET_UP_REASON);
+			await failParkedTurn(
+				deps,
+				job,
+				error.reasonClass === "host_starter_not_configured" ? COMPUTER_HOST_STARTER_NOT_CONFIGURED_REASON : COMPUTER_NOT_SET_UP_REASON,
+			);
 			return { kind: "refused", reason: error.reasonClass };
 		}
 		if (error instanceof OrganizationComputerProvisioningError) {

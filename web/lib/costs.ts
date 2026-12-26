@@ -471,11 +471,14 @@ export function buildMessageMarkers(rows: readonly CostRow[]): Map<number, Messa
   for (const [key, bucket] of buckets) {
     const [seqText, side] = key.split(":");
     const seq = Number(seqText);
+    const figure = figureOfRows(bucket.rows);
+    const nothingWasSpent = bucket.rows.every((row) => row.totals.complete && Number(row.totals.priced_cost_usd) === 0);
+    if (nothingWasSpent) continue;
     const marker: MessageCostMarker = {
       seq,
       side: side as "triggered" | "produced",
       verb: side === "triggered" ? "Triggered" : "Took",
-      figure: figureOfRows(bucket.rows),
+      figure,
       turnIds: bucket.turnIds,
       usage: tokenUsageOf(bucket.rows.map((row) => row.totals)),
     };

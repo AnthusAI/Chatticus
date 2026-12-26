@@ -12,3 +12,7 @@ infra/customer-role.yml
 conversation/src/lambdas/openai-key.ts
 conversation/src/lambdas/model-key-probe*.ts
 infra/lib/control-plane-stack.ts
+conversation/src/lambdas/outbound-web-identity-federation.ts
+conversation/src/federation/**
+conversation/bin/provision-openai-federation.ts
+infra/lib/outbound-web-identity-federation.ts
