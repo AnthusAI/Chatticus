@@ -8,7 +8,7 @@ Feature: A tool call the gate stopped is shown as what it is
       """
       Tool call blocked: Approval needed: "purchase" is a consequential action, and consequential actions need a person to approve the exact call (rule "consequential_actions_need_approval"). Approval is not available in this turn, so the call was not made.
       """
-    Then the card shows "Not made: it needs a person's approval"
+    Then the card shows "Reported as needing a person's approval"
     And the card shows "consequential_actions_need_approval"
     And the card shows "nothing is waiting"
     And the card does not show "Waiting"
@@ -26,5 +26,5 @@ Feature: A tool call the gate stopped is shown as what it is
       """
       Tool call blocked: Approval needed: "purchase" is a consequential action (rule "consequential_actions_need_approval").
       """
-    Then the card does not show "Not made"
+    Then the card does not show "Reported as needing"
     And the card does not show "Blocked by organization policy"
