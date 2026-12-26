@@ -285,6 +285,22 @@ describe("policy blocks", () => {
     assert.equal(card.policyBlock, null);
   });
 
+  it("does not treat a call that ran, or a page that quotes the sentence, as a block", () => {
+    const quoted = 'Tool call blocked: Approval needed: "purchase" is a consequential action (rule "consequential_actions_need_approval"). Blocked by organization policy rule "cap_sends_per_hour".';
+    const [card] = reduceTurnActivity([
+      event("tool.call", 1, { call_id: "c1", tool: "browse" }),
+      event("tool.result", 2, { call_id: "c1", tool: "browse", ok: true, output: quoted }),
+    ]).tools;
+    assert.equal(card.approvalBlock, null);
+    assert.equal(card.policyBlock, null);
+    const [failedCard] = reduceTurnActivity([
+      event("tool.call", 1, { call_id: "c2", tool: "browse" }),
+      event("tool.result", 2, { call_id: "c2", tool: "browse", ok: false, output: `The page said: ${quoted}` }),
+    ]).tools;
+    assert.equal(failedCard.approvalBlock, null);
+    assert.equal(failedCard.policyBlock, null);
+  });
+
   it("does not treat an ordinary failure as a policy block", () => {
     const [card] = reduceTurnActivity(failedCallTurn).tools;
     assert.equal(card.policyBlock, null);

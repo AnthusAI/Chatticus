@@ -38,8 +38,8 @@ function cardFromActivityItem(item: ToolActivityItem, index: number): ToolCardMo
     output: typeof item.output === "string" ? item.output : null,
     outputTruncated: item.output_truncated === true,
     openByDefault: status === "failed",
-    policyBlock: parsePolicyBlock(typeof item.output === "string" ? item.output : null),
-    approvalBlock: parseApprovalBlock(typeof item.output === "string" ? item.output : null),
+    policyBlock: parsePolicyBlock(typeof item.output === "string" ? item.output : null, status),
+    approvalBlock: parseApprovalBlock(typeof item.output === "string" ? item.output : null, status),
   };
 }
 

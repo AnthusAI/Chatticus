@@ -78,9 +78,9 @@ const ToolCardDetails: FC<{ card: ToolCardModel }> = ({ card }) => {
     <div className="mt-1">
       {card.approvalBlock ? (
         <div data-testid="approval-block" className="mt-1 rounded-xl bg-amber/15 px-3 py-2">
-          <p className="font-semibold">Needs a person&apos;s approval</p>
+          <p className="font-semibold">Not made: it needs a person&apos;s approval</p>
           <p className="mt-0.5 text-surface-foreground/70">
-            {`This is a consequential action, so it waits for someone to approve the exact call. Rule: ${card.approvalBlock.ruleIdentifier}. Approving from here is not available yet, so the call was not made.`}
+            {`This is a consequential action, so it needs someone to approve the exact call. Rule: ${card.approvalBlock.ruleIdentifier}. Approving from here is not available yet, so the call was not made and nothing is waiting.`}
           </p>
         </div>
       ) : null}
@@ -165,7 +165,7 @@ export const ToolCard: FC<{ card: ToolCardModel }> = ({ card }) => {
                 card.status === "failed" ? "text-clay" : "text-surface-foreground/65",
               )}
             >
-              {card.policyBlock ? "Blocked by organization policy" : card.approvalBlock ? "Needs approval" : card.summary}
+              {card.policyBlock ? "Blocked by organization policy" : card.approvalBlock ? "Not made: needs approval" : card.summary}
             </span>
           ) : (
             <span className="flex-1" />
@@ -177,7 +177,7 @@ export const ToolCard: FC<{ card: ToolCardModel }> = ({ card }) => {
               card.status === "running" && "motion-safe:animate-pulse",
             )}
           >
-            {card.policyBlock ? "Blocked" : card.approvalBlock ? "Waiting" : STATUS_TEXT[card.status]}
+            {card.policyBlock ? "Blocked" : card.approvalBlock ? "Not made" : STATUS_TEXT[card.status]}
           </span>
           {duration ? (
             <span className="shrink-0 font-mono text-[0.65rem] text-surface-foreground/45">{duration}</span>
