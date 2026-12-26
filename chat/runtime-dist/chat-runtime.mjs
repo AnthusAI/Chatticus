@@ -11276,6 +11276,14 @@ function defaultOpenAiFederationDependencies() {
     fetch: (input, init) => fetch(input, init)
   };
 }
+var RENEWAL_RETRY_PAUSE_MILLISECONDS = 3e4;
+var retryNotBeforeByEnvironment = /* @__PURE__ */ new WeakMap();
+var renewalInFlightByEnvironment = /* @__PURE__ */ new WeakMap();
+var sharedParameterReader;
+function defaultParameterReader() {
+  sharedParameterReader ??= new SSMClient({});
+  return sharedParameterReader;
+}
 var heldKeyByEnvironment = /* @__PURE__ */ new WeakMap();
 function recordHeldKey(environment, source, refreshAtMilliseconds) {
   const previous = heldKeyByEnvironment.get(environment);
@@ -11322,7 +11330,7 @@ async function exchangeForAccessToken(identityProviderId, serviceAccountId, depe
   const lifetimeSeconds = Math.min(announcedLifetimeSeconds, FEDERATION_SUBJECT_TOKEN_SECONDS);
   return { accessToken: body.access_token, lifetimeSeconds };
 }
-async function refreshOpenAiApiKey(environment = process.env, reader = new SSMClient({}), nowMilliseconds = Date.now(), federation = defaultOpenAiFederationDependencies) {
+async function refreshOpenAiApiKey(environment = process.env, reader = defaultParameterReader(), nowMilliseconds = Date.now(), federation = defaultOpenAiFederationDependencies) {
   const identityProviderParameter = environment.OPENAI_IDENTITY_PROVIDER_ID_PARAMETER ?? "";
   const serviceAccountParameter = environment.OPENAI_SERVICE_ACCOUNT_ID_PARAMETER ?? "";
   if (identityProviderParameter !== "" && serviceAccountParameter !== "") {
@@ -11347,19 +11355,32 @@ async function refreshOpenAiApiKey(environment = process.env, reader = new SSMCl
   recordHeldKey(environment, "stored_key", nowMilliseconds + OPENAI_API_KEY_MAXIMUM_AGE_MILLISECONDS);
   return changed;
 }
-async function ensureFreshOpenAiApiKey(environment = process.env, reader = new SSMClient({}), nowMilliseconds = Date.now(), federation = defaultOpenAiFederationDependencies) {
+async function ensureFreshOpenAiApiKey(environment = process.env, reader = defaultParameterReader(), nowMilliseconds = Date.now(), federation = defaultOpenAiFederationDependencies) {
   const namesCredentialSource = (environment.OPENAI_API_KEY_PARAMETER ?? "") !== "" || (environment.OPENAI_IDENTITY_PROVIDER_ID_PARAMETER ?? "") !== "";
   if (!namesCredentialSource) return;
   const previous = heldKeyByEnvironment.get(environment);
   if (previous !== void 0 && nowMilliseconds < previous.refreshAtMilliseconds) return;
-  try {
-    await refreshOpenAiApiKey(environment, reader, nowMilliseconds, federation);
-  } catch (error) {
-    if (previous === void 0) throw error;
-    console.log(JSON.stringify({ component: "openai-key", event: "refresh_failed_keeping_held_key", errorName: error instanceof Error ? error.name : "unknown" }));
+  const inFlight = renewalInFlightByEnvironment.get(environment);
+  if (inFlight !== void 0) return inFlight;
+  const pausedUntil = retryNotBeforeByEnvironment.get(environment);
+  if (pausedUntil !== void 0 && nowMilliseconds < pausedUntil) {
+    if (previous === void 0) throw new Error("The model credential could not be obtained a moment ago; waiting before trying again.");
+    return;
   }
+  const renewal = (async () => {
+    try {
+      await refreshOpenAiApiKey(environment, reader, nowMilliseconds, federation);
+      retryNotBeforeByEnvironment.delete(environment);
+    } catch (error) {
+      retryNotBeforeByEnvironment.set(environment, nowMilliseconds + RENEWAL_RETRY_PAUSE_MILLISECONDS);
+      if (previous === void 0) throw error;
+      console.log(JSON.stringify({ component: "openai-key", event: "refresh_failed_keeping_held_key", errorName: error instanceof Error ? error.name : "unknown", message: error instanceof Error ? error.message : "" }));
+    }
+  })().finally(() => renewalInFlightByEnvironment.delete(environment));
+  renewalInFlightByEnvironment.set(environment, renewal);
+  return renewal;
 }
-function keepOpenAiApiKeyFresh(environment = process.env, reader = new SSMClient({}), federation = defaultOpenAiFederationDependencies) {
+function keepOpenAiApiKeyFresh(environment = process.env, reader = defaultParameterReader(), federation = defaultOpenAiFederationDependencies) {
   const timer = setInterval(() => {
     void ensureFreshOpenAiApiKey(environment, reader, Date.now(), federation).catch(() => void 0);
   }, OPENAI_FEDERATION_RENEWAL_CHECK_MILLISECONDS);

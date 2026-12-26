@@ -170,4 +170,31 @@ describe("federation", () => {
 		await ensureFreshOpenAiApiKey(environment, fakeReader("stored"), 150 * 1000, fakeFederation(["never"]).dependencies);
 		expect(environment.OPENAI_API_KEY).toBe("stored");
 	});
+
+	it("pauses after a failed renewal instead of trying again on every call", async () => {
+		const environment: Record<string, string | undefined> = FEDERATION_ENVIRONMENT();
+		const reader = fakeReader("stored", FEDERATION_VALUES);
+		let attempts = 0;
+		const refusing = () => ({
+			subjectToken: async () => "s",
+			fetch: (async () => {
+				attempts += 1;
+				return new Response("{}", { status: 500 });
+			}) as unknown as typeof fetch,
+		});
+		for (let call = 0; call < 20; call += 1) {
+			await ensureFreshOpenAiApiKey(environment, reader, call * 100, refusing).catch(() => undefined);
+		}
+		expect(attempts).toBe(1);
+		await ensureFreshOpenAiApiKey(environment, reader, 30_000, refusing).catch(() => undefined);
+		expect(attempts).toBe(2);
+	});
+
+	it("shares one renewal between simultaneous calls", async () => {
+		const environment: Record<string, string | undefined> = FEDERATION_ENVIRONMENT();
+		const reader = fakeReader("stored", FEDERATION_VALUES);
+		const federation = fakeFederation(["access-one"]);
+		await Promise.all([1, 2, 3].map(() => ensureFreshOpenAiApiKey(environment, reader, 0, federation.dependencies)));
+		expect(federation.requests.length).toBe(1);
+	});
 });
