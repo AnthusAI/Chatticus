@@ -205,3 +205,5 @@ features/host_policy_decisions.feature
 features/independent_review_gate.feature
 features/turn_outcome_metrics.feature
 features/model_key_probe.feature
+features/policy_denial_log.feature
+features/web_policy_panel.feature

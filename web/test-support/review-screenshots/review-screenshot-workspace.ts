@@ -337,6 +337,45 @@ const seededBotBoardCards: Record<string, FakeBotBoardRow[]> = {
  * It answers every API route the workspace calls, so a static export renders the real UI without a backend, and it
  * records any route it does not know so a new call shows up in the job log instead of as a silently broken shot.
  */
+const seededPolicyDenials = [
+  {
+    denial_id: "denial-3",
+    bot_id: "Pi",
+    channel_id: "Planning",
+    turn_id: "turn-31",
+    acting_user: "ryan",
+    layer: "operator",
+    tool_name: "send",
+    rule_identifiers: ["cap_sends_per_hour"],
+    reason: 'Blocked by organization policy rule "cap_sends_per_hour".',
+    occurred_at: "2026-12-26T18:42:00.000Z",
+  },
+  {
+    denial_id: "denial-2",
+    bot_id: "Scout",
+    channel_id: "Planning",
+    turn_id: "turn-29",
+    acting_user: "ryan",
+    layer: "operator",
+    tool_name: "purchase",
+    rule_identifiers: ["members_cannot_purchase"],
+    reason: 'Blocked by organization policy rule "members_cannot_purchase".',
+    occurred_at: "2026-12-26T16:05:00.000Z",
+  },
+  {
+    denial_id: "denial-1",
+    bot_id: "Pi",
+    channel_id: "Planning",
+    turn_id: "turn-24",
+    acting_user: "ryan",
+    layer: "operator",
+    tool_name: "run_terminal",
+    rule_identifiers: ["outsiders_cannot_run_terminal"],
+    reason: 'Blocked by organization policy rule "outsiders_cannot_run_terminal".',
+    occurred_at: "2026-12-25T21:30:00.000Z",
+  },
+];
+
 export class ReviewScreenshotWorkspace {
   readonly costs = new FakeCostApi();
   readonly files = new FakeComputerFiles();
@@ -376,6 +415,10 @@ export class ReviewScreenshotWorkspace {
     }
     if (/^\/orgs\/[^/]+\/(costs|channels\/[^/]+\/cost$|turns\/[^/]+\/cost$)/.test(path)) {
       return answerOfResponse(await this.costs.fetch(request.url, fetchInit));
+    }
+
+    if (method === "GET" && /^\/orgs\/[^/]+\/policy\/denials$/.test(path)) {
+      return jsonAnswer(200, { denials: seededPolicyDenials });
     }
 
     const workspaceAnswer = this.workspaceRoute(method, path);

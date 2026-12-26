@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { Given, Then, When } from "@cucumber/cucumber";
 import { OperatorPolicyDecider, type OperatorPolicyVerdict } from "../../src/policy/dogwood/operator-policy-decider.ts";
+import type { PolicyDenialRecorder } from "../../src/policy/dogwood/policy-denial-store.ts";
 import { InMemoryPolicyHistoryStore } from "../../src/policy/dogwood/policy-history-store.ts";
 import { FakeClock } from "../clock.ts";
 import type { ChatticusWorld } from "../world.ts";
@@ -11,6 +12,7 @@ type OperatorPolicyScenario = {
 	decider: OperatorPolicyDecider;
 	eventCounter: number;
 	role: string;
+	denials?: PolicyDenialRecorder;
 	readonly verdicts: OperatorPolicyVerdict[];
 };
 
@@ -23,6 +25,7 @@ const newDecider = (store: InMemoryPolicyHistoryStore, clock: FakeClock, scenari
 		turnId: "turn-1",
 		now: () => clock.now(),
 		newEventIdentifier: () => `event-${(scenario().eventCounter += 1)}`,
+		...(scenario().denials === undefined ? {} : { denials: scenario().denials as PolicyDenialRecorder, newDenialIdentifier: () => `denial-${(scenario().eventCounter += 1)}` }),
 		...(policySource === undefined ? {} : { policySource }),
 		resolveFacts: async () => ({ actingUser: "ryan", organization: "anthus", role: scenario().role, bot: "ada", channel: "general", turn: "turn-1" }),
 	});
@@ -155,6 +158,12 @@ Then("the policy history holds the program {string} and no part of the command",
 	assert.deepEqual(events[0]?.input, { program });
 	assert.ok(!JSON.stringify(events).includes("secret"));
 });
+
+export function recordDenialsOfOperatorPolicy(world: ChatticusWorld, denials: PolicyDenialRecorder): void {
+	const scenario = scenarioOf(world);
+	scenario.denials = denials;
+	scenario.decider = newDecider(scenario.store, scenario.clock, () => scenario);
+}
 
 const POLICY_WHOSE_FORBID_RULE_FAILS = `
 @id("allow_unless_forbidden")
