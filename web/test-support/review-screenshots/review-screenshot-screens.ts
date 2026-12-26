@@ -28,6 +28,7 @@ export const REVIEW_VIEWPORTS: ReadonlyArray<ReviewViewport> = [
   { id: "desktop", label: "Desktop 1440", width: 1440, height: 900, isMobile: false },
   { id: "ipad-landscape", label: "iPad landscape", width: 1180, height: 820, isMobile: true },
   { id: "ipad-portrait", label: "iPad portrait", width: 820, height: 1180, isMobile: true },
+  { id: "ipad-resized-window", label: "iPad resized window (not full screen)", width: 1024, height: 620, isMobile: true },
   { id: "phone", label: "Phone", width: 390, height: 844, isMobile: true },
 ];
 
