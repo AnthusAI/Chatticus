@@ -41,7 +41,11 @@ import {
   invokeKeySecretArnParameterName,
   modelGatewaySigningKeyParameterName,
   operatorKeyParameterName,
+  awsOutboundIssuerParameterName,
   openAiApiKeyParameterName,
+  openAiFederationSubjectsParameterName,
+  openAiIdentityProviderIdParameterName,
+  openAiServiceAccountIdParameterName,
   signupModeForEnvironment,
   webParameterPrefix,
 } from "./environments";
@@ -52,6 +56,7 @@ import {
   wireComputerStarterOwnerRunTask,
 } from "./computer-host-start";
 import { GeneratedSecureString } from "./generated-secure-string";
+import { OutboundWebIdentityFederation } from "./outbound-web-identity-federation";
 import { CHATTICUS_LOG_RETENTION } from "./log-retention";
 import { frontDoorSnapshotPolicyStatements } from "./owner-role-policy";
 
@@ -230,9 +235,40 @@ export class ControlPlaneStack extends cdk.Stack {
       "OpenAiKey",
       { parameterName: openAiParameterName },
     );
-    const openAiEnvironment = { OPENAI_API_KEY_PARAMETER: openAiParameterName };
+    const openAiIdentityProviderParameterName = openAiIdentityProviderIdParameterName(environmentName);
+    const openAiServiceAccountParameterName = openAiServiceAccountIdParameterName(environmentName);
+    const openAiEnvironment = {
+      OPENAI_API_KEY_PARAMETER: openAiParameterName,
+      OPENAI_IDENTITY_PROVIDER_ID_PARAMETER: openAiIdentityProviderParameterName,
+      OPENAI_SERVICE_ACCOUNT_ID_PARAMETER: openAiServiceAccountParameterName,
+    };
+    new OutboundWebIdentityFederation(this, "OutboundWebIdentityFederation", {
+      issuerParameterName: awsOutboundIssuerParameterName(environmentName),
+    });
+    const openAiFederationRoleArns: string[] = [];
     const grantOpenAiKeyRead = (target: lambdaNodejs.NodejsFunction): void => {
+      openAiFederationRoleArns.push(target.role!.roleArn);
       openAiParameter.grantRead(target);
+      target.addToRolePolicy(
+        new iam.PolicyStatement({
+          actions: ["ssm:GetParameter"],
+          resources: [openAiIdentityProviderParameterName, openAiServiceAccountParameterName].map(
+            (name) => `arn:aws:ssm:${this.region}:${this.account}:parameter${name}`,
+          ),
+        }),
+      );
+      target.addToRolePolicy(
+        new iam.PolicyStatement({
+          actions: ["sts:GetWebIdentityToken"],
+          resources: ["*"],
+          conditions: {
+            "ForAllValues:StringEquals": { "sts:IdentityTokenAudience": ["https://api.openai.com/v1"] },
+            Null: { "sts:IdentityTokenAudience": "false" },
+            NumericLessThanEquals: { "sts:DurationSeconds": 300 },
+            StringEquals: { "sts:SigningAlgorithm": "ES384" },
+          },
+        }),
+      );
       target.addToRolePolicy(
         new iam.PolicyStatement({
           actions: ["ssm:GetParameter"],
@@ -545,7 +581,7 @@ export class ControlPlaneStack extends cdk.Stack {
       this.channelsCorrelatorSecret = channelsCorrelatorSecret;
     }
 
-    if (isDevelopment) {
+    {
       const modelGatewaySigningKey = new GeneratedSecureString(this, "ModelGatewaySigningKeyParameter", {
         parameterName: modelGatewaySigningKeyParameterName(environmentName),
         valueLength: MODEL_GATEWAY_SIGNING_KEY_LENGTH,
@@ -575,10 +611,15 @@ export class ControlPlaneStack extends cdk.Stack {
         computerHostStart,
       );
       const computerOwnerStart = computerOwnerStartConfig(this, environmentName);
+      if (computerOwnerStart === undefined && !isDevelopment) {
+        throw new Error(
+          `The ${environmentName} control plane needs the owner task outputs of its Computers stack to start computers. Deploy that stack first, or pass -c computerHostStart=noop to deploy without computers.`,
+        );
+      }
       if (computerOwnerStart !== undefined) {
         const signingKey = this.modelGatewaySigningKey;
         if (signingKey === undefined) {
-          throw new Error("The owner credential broker needs the model gateway signing key, which exists in development only.");
+          throw new Error("The owner credential broker needs the model gateway signing key, which the control plane creates.");
         }
         const credentialBrokerFunction = nodeFunction(
           "OwnerCredentialBroker",
@@ -632,10 +673,15 @@ export class ControlPlaneStack extends cdk.Stack {
       "model-key-probe.ts",
       256,
       30,
-      "Every fifteen minutes lists models with the stored model key, so a dead key raises an alarm without any traffic.",
+      "Every fifteen minutes lists models with the credential in use (the stored model key or a federated token), so a dead key raises an alarm without any traffic.",
       { ...sharedEnvironment, ...openAiEnvironment },
     );
     grantOpenAiKeyRead(modelKeyProbeFunction);
+    new ssm.StringParameter(this, "OpenAiFederationRoleArns", {
+      parameterName: openAiFederationSubjectsParameterName(environmentName),
+      stringValue: openAiFederationRoleArns.join(","),
+      description: "The IAM roles that exchange their AWS identity for an OpenAI token; the OpenAI provisioning script maps each one to this environment's service account.",
+    });
     new events.Rule(this, "ModelKeyProbeSchedule", {
       schedule: events.Schedule.rate(cdk.Duration.minutes(MODEL_KEY_PROBE_INTERVAL_MINUTES)),
       targets: [new eventsTargets.LambdaFunction(modelKeyProbeFunction)],

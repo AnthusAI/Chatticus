@@ -9,3 +9,10 @@ infra/customer-role.yml
 .github/workflows/**
 .github/independent-review-paths.txt
 .github/scripts/independent-review-gate.mjs
+conversation/src/lambdas/openai-key.ts
+conversation/src/lambdas/model-key-probe*.ts
+infra/lib/control-plane-stack.ts
+conversation/src/lambdas/outbound-web-identity-federation.ts
+conversation/src/federation/**
+conversation/bin/provision-openai-federation.ts
+infra/lib/outbound-web-identity-federation.ts

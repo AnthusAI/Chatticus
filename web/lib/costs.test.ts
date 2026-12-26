@@ -264,6 +264,13 @@ describe("message markers", () => {
     assert.equal(markers.get(3), undefined);
   });
 
+  it("shows no marker for a message whose turns spent nothing", () => {
+    const markers = buildMessageMarkers([
+      row({ prompt_message_seq: 1, totals: totals({ priced_cost_usd: "0", cost_usd: "0" }) }),
+    ]);
+    assert.equal(markers.get(1), undefined);
+  });
+
   it("adds the turns a message triggered and lists them once", () => {
     const markers = buildMessageMarkers([
       row({ id: "a", turn_id: "ta", prompt_message_seq: 1, message_seq: 2, totals: totals({ priced_cost_usd: "0.0002", cost_usd: "0.0002" }) }),

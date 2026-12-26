@@ -1,4 +1,28 @@
-# Model key rotation
+# Model credentials
+
+The target is no long-lived OpenAI key at all: each environment's functions trade their AWS identity for a short-lived OpenAI access token (OpenAI Workload Identity Federation). The stored key below is the fallback until an environment is switched over, and the way back if federation breaks.
+
+## OpenAI Federation
+
+How it works: the function's IAM role calls `sts:GetWebIdentityToken` (audience `https://api.openai.com/v1`, ES384, 300 seconds), posts that token to `https://auth.openai.com/oauth/token` as an OAuth token exchange naming the identity provider and service account, and receives an access token that is used as the bearer credential. The code is `conversation/src/lambdas/openai-key.ts`; it holds the token in `OPENAI_API_KEY` and renews it at half its lifetime (the token lives at most the five minutes of the AWS identity token it came from, so a timer renews it during long turns and the front door renews it on each request), so Pi and the model gateway need no change and the code carries across a Pi upgrade.
+
+An environment uses federation when both SSM String parameters hold values, and the stored key otherwise:
+
+| What | SSM parameter |
+| --- | --- |
+| OpenAI identity provider id | `/chatticus/<environment>/thin-turn/openai-identity-provider-id` |
+| OpenAI service account id | `/chatticus/<environment>/thin-turn/openai-service-account-id` |
+
+Setup is code on both sides:
+
+- AWS: every environment's control plane stack declares `OutboundWebIdentityFederation` (`infra/lib/outbound-web-identity-federation.ts`). It switches on outbound federation for the account if it is off, stores the account's issuer URL in `/chatticus/<environment>/thin-turn/aws-outbound-issuer-url`, and is retained: deleting a stack never switches the account setting off. The stack also publishes the IAM roles that may exchange their identity in `/chatticus/<environment>/thin-turn/openai-federation-role-arns`. Deploying the control plane does all of this.
+- OpenAI: `conversation/bin/provision-openai-federation.ts` creates the identity provider, one project service account per environment, and one federation rule per function role, reading the issuer and role ARNs from those parameters and writing the two id parameters above. It creates only what is missing, so it is safe to run again after any deploy that adds a role. OpenAI attaches an API key to every new service account, and the script deletes it in the run that created the account. If it finds an API key on a service account that already existed, it stops and names the key; `--delete-existing-service-account-keys` deletes it once you have checked it is not in use. `--check` prints what would be created or deleted. Rules use the service account's default permissions: OpenAI's rule scopes are not documented well enough to restrict them safely, so the limit today is that each service account lives in the one Chatticus project.
+
+The one input that cannot be code is an OpenAI admin key, because OpenAI will not let a workload create its own trust. Create it in the OpenAI dashboard, put it in a file, run the script from the owner's Mac (`AWS_PROFILE=chatticus-production npx tsx conversation/bin/provision-openai-federation.ts --project-id <id> --admin-key-file <file> --environments development`; `--check` first lists what it would create). `--environments` is required: do development first, verify a turn answers with the federated token, then name staging and production, because writing an environment's id parameters switches it over, then delete the file and revoke the key. Nothing stores the admin key, and no environment holds it, so it is not another long-lived key at rest.
+
+Switching back: delete or blank either parameter; functions use the stored key at their next renewal. Each function logs a `credential_source` line (`federation` or `stored_key`) when its source changes, and the model key probe tests whichever credential is in use. A function that cannot get a model credential at cold start still serves every non-model route.
+
+# Stored key rotation
 
 Each environment (development, staging, production) has its own OpenAI key, created for Chatticus in the OpenAI project named Chatticus and named `chatticus-<environment>`. A key is never shared between environments and never copied from another project's `.env`.
 

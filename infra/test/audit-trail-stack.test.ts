@@ -120,7 +120,7 @@ describe("ChatticusAuditTrail", () => {
 
 describe("the audit trail belongs to the production environment's stack set", () => {
   function stackNamesOf(environment: (typeof CHATTICUS_CLOUD_ENVIRONMENTS)[number]): string[] {
-    const app = new cdk.App();
+    const app = new cdk.App({ context: { computerHostStart: "noop" } });
     buildDedicatedAccountStacks(app, {
       env: testEnv,
       environmentName: environment,

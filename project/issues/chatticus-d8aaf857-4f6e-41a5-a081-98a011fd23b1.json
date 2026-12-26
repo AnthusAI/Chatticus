@@ -1,0 +1,25 @@
+{
+  "id": "chatticus-d8aaf857-4f6e-41a5-a081-98a011fd23b1",
+  "title": "Mark a blocked tool call with a field on tool.result instead of reading the output text",
+  "description": "Found by the independent review of PR 684. The chat recognises a gate block (approval or policy) from the output text. A failed run_terminal result is the command's own output followed by the reason, so a script can print the block sentence first and make the chat say the call was stopped though it ran. Fix: the executor knows a blocked call because its tool_execution_end arrives with no tool_execution_start; set a blocked field on the tool.result event (domain/turns.ts, store/turn-events.ts, routes/turns.ts, chat protocol), carry it into the committed message activity (pi/message-activity.ts reads the Pi session record, which does not keep the distinction, so it needs its own marker), and key both cards on that field alone. Until then the approval card only says the gate reported the block. Review comment: https://github.com/AnthusAI/Chatticus/pull/684#issuecomment-8104940365",
+  "type": "task",
+  "status": "open",
+  "priority": 2,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-8e189109-3771-4d4d-a100-1ce850641d27",
+  "labels": [],
+  "dependencies": [],
+  "comments": [],
+  "created_at": "2026-12-26T22:32:40.324565Z",
+  "updated_at": "2026-12-26T22:32:40.325185Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-sonnet-5-5",
+    "name": "Chatticus"
+  }
+}

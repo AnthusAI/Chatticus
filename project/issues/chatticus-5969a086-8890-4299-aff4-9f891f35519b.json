@@ -1,0 +1,25 @@
+{
+  "id": "chatticus-5969a086-8890-4299-aff4-9f891f35519b",
+  "title": "Derive the operator policy role of a bot hand-off turn from the person who started the chain",
+  "description": "Found by the independent review of PR 685. A turn started by one bot messaging another gets role bot, which may use the task and board tools, whoever started the chain. Today finalize.ts posts every answer with no addressee and the message route refuses bot authors, so it cannot happen. Before live bot to bot hand-off ships, carry the person at the start of the chain on the turn and resolve the role from them. Review comment: https://github.com/AnthusAI/Chatticus/pull/685#issuecomment-8104979990",
+  "type": "task",
+  "status": "open",
+  "priority": 3,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-8e189109-3771-4d4d-a100-1ce850641d27",
+  "labels": [],
+  "dependencies": [],
+  "comments": [],
+  "created_at": "2026-12-26T22:32:58.617846Z",
+  "updated_at": "2026-12-26T22:32:58.618239Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-sonnet-5-5",
+    "name": "Chatticus"
+  }
+}

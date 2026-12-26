@@ -1,4 +1,5 @@
-import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
+import { SSMClient } from "@aws-sdk/client-ssm";
+import { ensureFreshOpenAiApiKey } from "./openai-key.ts";
 import { runModelKeyProbe } from "./model-key-probe-run.ts";
 
 const PROBE_TIMEOUT_MILLISECONDS = 10_000;
@@ -6,12 +7,10 @@ const MODEL_LISTING_URL = "https://api.openai.com/v1/models";
 
 const ssm = new SSMClient({});
 
-async function readStoredKey(): Promise<string> {
-	const parameterName = process.env.OPENAI_API_KEY_PARAMETER ?? "";
-	if (parameterName === "") throw new Error("OPENAI_API_KEY_PARAMETER is not set.");
-	const response = await ssm.send(new GetParameterCommand({ Name: parameterName, WithDecryption: true }));
-	const value = response.Parameter?.Value ?? "";
-	if (value === "") throw new Error("The stored model key is empty.");
+async function readCurrentKey(): Promise<string> {
+	await ensureFreshOpenAiApiKey(process.env, ssm);
+	const value = process.env.OPENAI_API_KEY ?? "";
+	if (value === "") throw new Error("There is no model credential.");
 	return value;
 }
 
@@ -26,5 +25,5 @@ async function askProviderToListModels(apiKey: string): Promise<{ status: number
 }
 
 export async function handler(): Promise<{ succeeded: boolean }> {
-	return { succeeded: await runModelKeyProbe({ readStoredKey, askProviderToListModels }) };
+	return { succeeded: await runModelKeyProbe({ readCurrentKey, askProviderToListModels }) };
 }

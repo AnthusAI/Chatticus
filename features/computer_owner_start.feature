@@ -130,6 +130,14 @@ Feature: The starter launches the computer as a supervisor that holds one bootst
     And the starter ran exactly 0 ECS tasks
     And the starter logged one "computer_start_refused" line with the tenant, the turn and the reason class "no_aws_home"
 
+  Scenario: A deployment with no host starter fails the parked turn at once instead of starting nothing
+    Given the starter has no host starter configured
+    When the starter handles the start job
+    Then the start ended "refused"
+    And the parked turn failed telling the person this deployment cannot start computers yet
+    And the start job is not retried
+    And the starter ran exactly 0 ECS tasks
+
   Scenario: A transient AWS error still leaves the parked turn waiting and the start job to be retried
     Given the starter has the owner settings
     And ECS answers the run task with no task

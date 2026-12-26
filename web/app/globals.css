@@ -11,9 +11,10 @@
 .workspace-shell {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 0.5rem;
-  height: 100dvh;
-  height: var(--workspace-viewport-height, 100dvh);
+  column-gap: 0.5rem;
+  grid-template-rows: minmax(0, 1fr);
+  position: fixed;
+  inset: 0;
   overflow: hidden;
 }
 

@@ -895,8 +895,9 @@ scenarios of `model_tool_loop_sinks.feature`.
   with the error text, so a failure to resolve the member's standing is
   reported as a denial, never as an allowed call.
 - **Approvals.** The hook cannot wait. A consequential tool whose grant and
-  standing allow it is blocked with `immutable approval required`; the
-  approval flow is a later re-request, as above.
+  standing allow it is blocked with `Approval needed: "<tool>" ... (rule "consequential_actions_need_approval")`,
+  which names the tool and the rule so the chat can show an approval card; the
+  approval flow itself is a later re-request, as above.
 
 ## The computer handoff (verified in TS-29)
 

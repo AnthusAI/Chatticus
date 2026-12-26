@@ -230,15 +230,13 @@ describe("ControlPlaneStack", () => {
     }
   });
 
-  it("never wires ECS host start outside development", () => {
-    const staging = synthControlPlane("staging", ECS_CONTEXT);
-    const variables = functionByDescription(staging, "ComputerStartJobs consumer").Environment.Variables;
-    assert.equal(variables.CHATTICUS_HOST_STARTER, undefined);
+  it("refuses to synthesize staging with an ECS host start but no owner task", () => {
+    assert.throws(() => synthControlPlane("staging", ECS_CONTEXT), /computerHostStart=noop/);
   });
 
   it("lets only the FrontDoor, the executor and the model key probe read the OpenAI key parameter", () => {
     const parameterName = "/chatticus/development/thin-turn/openai-api-key";
-    for (const fragment of ["TypeScript front door", "TurnRuns consumer", "stored model key"]) {
+    for (const fragment of ["TypeScript front door", "TurnRuns consumer", "credential in use"]) {
       const variables = functionByDescription(development, fragment).Environment.Variables;
       assert.equal(variables.OPENAI_API_KEY_PARAMETER, parameterName);
     }
@@ -251,6 +249,41 @@ describe("ControlPlaneStack", () => {
       JSON.stringify(policy.Properties.PolicyDocument).includes(`parameter${parameterName}`),
     );
     assert.equal(readers.length, 3);
+    for (const reader of readers) {
+      const document = JSON.stringify(reader.Properties.PolicyDocument);
+      const statement = reader.Properties.PolicyDocument.Statement.find(
+        (candidate: { Action: unknown }) => candidate.Action === "sts:GetWebIdentityToken",
+      );
+      assert.ok(statement !== undefined, "each reader may ask AWS for an identity token for OpenAI");
+      assert.deepEqual(statement.Condition, {
+        "ForAllValues:StringEquals": { "sts:IdentityTokenAudience": ["https://api.openai.com/v1"] },
+        Null: { "sts:IdentityTokenAudience": "false" },
+        NumericLessThanEquals: { "sts:DurationSeconds": 300 },
+        StringEquals: { "sts:SigningAlgorithm": "ES384" },
+      });
+      assert.ok(document.length > 0);
+    }
+    const variables = functionByDescription(development, "TurnRuns consumer").Environment.Variables;
+    assert.equal(variables.OPENAI_IDENTITY_PROVIDER_ID_PARAMETER, "/chatticus/development/thin-turn/openai-identity-provider-id");
+    assert.equal(variables.OPENAI_SERVICE_ACCOUNT_ID_PARAMETER, "/chatticus/development/thin-turn/openai-service-account-id");
+  });
+
+  it("switches on account wide outbound federation without ever owning its removal", () => {
+    const resources = Object.values(development.findResources("Custom::OutboundWebIdentityFederation"));
+    assert.equal(resources.length, 1);
+    assert.equal(resources[0]!.DeletionPolicy, "Retain");
+    assert.equal(resources[0]!.Properties.IssuerParameterName, "/chatticus/development/thin-turn/aws-outbound-issuer-url");
+    const policies = JSON.stringify(Object.values(development.findResources("AWS::IAM::Policy")));
+    assert.ok(policies.includes("iam:EnableOutboundWebIdentityFederation"));
+    assert.ok(!policies.includes("iam:DisableOutboundWebIdentityFederation"));
+  });
+
+  it("publishes the roles that exchange their identity for an OpenAI token", () => {
+    const parameters = Object.values(development.findResources("AWS::SSM::Parameter")).filter(
+      (parameter) => parameter.Properties.Name === "/chatticus/development/thin-turn/openai-federation-role-arns",
+    );
+    assert.equal(parameters.length, 1);
+    assert.equal(JSON.stringify(parameters[0]!.Properties.Value).split("Arn").length - 1, 3);
   });
 
   it("consumes each queue with batch size 1 and reports start failures per item", () => {

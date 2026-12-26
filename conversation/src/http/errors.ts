@@ -174,7 +174,7 @@ export class OrganizationComputerProvisioningError extends DomainError {
 }
 
 /** Why an organization can never start a computer until someone sets it up. */
-export type ComputerNotSetUpReason = "no_aws_home" | "no_cross_account_role";
+export type ComputerNotSetUpReason = "no_aws_home" | "no_cross_account_role" | "host_starter_not_configured";
 
 /**
  * A provisioning refusal that retrying cannot cure: the organization has no AWS home, or a customer-account home without

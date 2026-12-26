@@ -171,7 +171,9 @@ export async function composeFrontDoorApp(
 	const [invokeKey = ""] = await invokeKeys();
 	const operatorKey = await requiredParameter(clients.parameters, requiredIn(environment, "CHATTICUS_OPERATOR_KEY_PARAMETER_NAME"));
 	const deploymentAwsAccountId = deploymentAwsAccountIdFrom(environment);
-	await refreshOpenAiApiKey(environment, clients.parameters);
+	await refreshOpenAiApiKey(environment, clients.parameters).catch((error: unknown) => {
+		console.log(JSON.stringify({ component: "openai-key", event: "cold_start_without_model_credential", errorName: error instanceof Error ? error.name : "unknown" }));
+	});
 	const userPoolId = await requiredParameter(clients.parameters, requiredIn(environment, "CHATTICUS_COGNITO_USER_POOL_ID_PARAMETER"));
 	const clientId = await requiredParameter(clients.parameters, requiredIn(environment, "CHATTICUS_COGNITO_APP_CLIENT_ID_PARAMETER"));
 	const integrationTest = await loadIntegrationTestAuthConfig({
