@@ -37,6 +37,8 @@ export async function policyDecisionHandler(c: Context, deps: ModelGatewayDepend
 		turnId: scope.turnId,
 		now: () => deps.clock.now(),
 		newEventIdentifier: deps.newPolicyEventIdentifier,
+		denials: deps.policyDenials,
+		newDenialIdentifier: deps.newPolicyEventIdentifier,
 		resolveFacts: operatorFactsResolver(deps.memberships, {
 			tenantId: scope.tenantId,
 			turnId: scope.turnId,
