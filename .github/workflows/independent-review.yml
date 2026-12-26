@@ -12,10 +12,11 @@ on:
 permissions:
   contents: read
   pull-requests: read
+  issues: read
   actions: write
 
 concurrency:
-  group: independent-review-${{ github.event.pull_request.number || github.event.issue.number }}
+  group: independent-review-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.issue.number }}
   cancel-in-progress: false
 
 jobs:
@@ -34,6 +35,14 @@ jobs:
           for file in .github/scripts/independent-review-gate.mjs .github/independent-review-paths.txt; do
             gh api "repos/${REPOSITORY}/contents/${file}?ref=${BASE_COMMIT}" -H "Accept: application/vnd.github.raw" > "${RUNNER_TEMP}/gate/$(basename "${file}")"
           done
+
+      - name: List the comments the gate can see
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PULL_REQUEST_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          gh api "repos/${REPOSITORY}/issues/${PULL_REQUEST_NUMBER}/comments?per_page=100" --jq '"comments visible: \(length)", (.[] | "\(.author_association): \(.body | split("\n")[0] | .[0:80])")'
 
       - name: Evaluate the independent review gate
         env:
