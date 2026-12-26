@@ -4,6 +4,7 @@ import { OperatorPolicyDecider, POLICY_UNAVAILABLE_REASON, POLICY_UNKNOWN_TOOL_R
 import { PLATFORM_OPERATOR_POLICY_SOURCE, ruleIdentifiersOf } from "../src/policy/dogwood/operator-policy.ts";
 import { InMemoryPolicyHistoryStore } from "../src/policy/dogwood/policy-history-store.ts";
 import { DOGWOOD_TOOL_INPUT_FIELDS, buildToolActionSchema, programNameOfCommand } from "../src/policy/dogwood/tool-action-schema.ts";
+import { BOT_HANDOFF_ROLE, operatorFactsResolver } from "../src/policy/dogwood/operator-facts.ts";
 import { loadDogwoodModule } from "../src/policy/dogwood/dogwood-module.ts";
 
 const scope = { tenantId: "anthus", botId: "ada", channelId: "general" };
@@ -107,5 +108,32 @@ describe("the program of a terminal command", () => {
 		expect(programNameOfCommand("sk-live-abcdef0123456789 --flag")).toBe("other");
 		expect(programNameOfCommand("")).toBe("other");
 		expect(programNameOfCommand("$(whoami)")).toBe("other");
+	});
+});
+
+describe("replaying history written by a newer version", () => {
+	it("skips events of actions this version does not declare instead of failing", async () => {
+		const store = new InMemoryPolicyHistoryStore();
+		await store.append(scope, { eventId: "e1", actionName: "tool.from_the_future", input: { action: "x" }, occurredAtMilliseconds: 1_800_000_000_000 });
+		await store.append(scope, { eventId: "e2", actionName: "send", input: { recipient: "a@example.com" }, occurredAtMilliseconds: 1_800_000_001_000 });
+		const decider = deciderOver(store, 1_800_000_002_000);
+		expect(await decider.decide("send", { recipient: "a@example.com" })).toEqual({ allowed: true });
+		await decider.dispose();
+	});
+});
+
+describe("who a turn acts for", () => {
+	const member = { tenantId: "anthus", role: "member" };
+	const turn = { tenantId: "anthus", turnId: "t", botId: "ada", channelId: "general" };
+
+	it("is the member's role, a hand-off bot's role, or none", async () => {
+		const memberships = {
+			getMembership: async (_tenant: string, id: string) => (id === "ryan" ? member : null),
+			getBot: async (_tenant: string, id: string) => (id === "writer" ? ({ botId: "writer" } as never) : null),
+		} as never;
+		expect((await operatorFactsResolver(memberships, { ...turn, promptAuthorId: "ryan" })()).role).toBe("member");
+		expect((await operatorFactsResolver(memberships, { ...turn, promptAuthorId: "writer" })()).role).toBe(BOT_HANDOFF_ROLE);
+		expect((await operatorFactsResolver(memberships, { ...turn, promptAuthorId: "stranger" })()).role).toBe("none");
+		expect((await operatorFactsResolver(memberships, { ...turn, promptAuthorId: null })()).role).toBe("none");
 	});
 });

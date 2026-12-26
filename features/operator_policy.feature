@@ -98,3 +98,13 @@ Feature: The organization's operator policy decides every agent tool call
   Scenario: The task tool is capped at 200 calls an hour
     When the bot uses the "task" tool 201 times within the hour
     Then the 201st data tool call is denied by the rule "cap_task_calls_per_hour"
+
+  Scenario: A turn started by another bot may use the task and board tools
+    Given the acting person is "bot"
+    When the bot uses the "task" tool with the action "get"
+    Then the call is allowed
+
+  Scenario: A turn started by another bot may not run terminal commands
+    Given the acting person is "bot"
+    When the bot runs the terminal command "ls -la"
+    Then the last terminal command is denied by the rule "outsiders_cannot_run_terminal"

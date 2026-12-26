@@ -41,11 +41,11 @@ when temporal {
 
 @id("outsiders_cannot_use_task_tool")
 forbid(principal, action == Tactus::Action::"tool.task", resource)
-when { context.operator.role != "owner" && context.operator.role != "member" };
+when { context.operator.role != "owner" && context.operator.role != "member" && context.operator.role != "bot" };
 
 @id("outsiders_cannot_use_board_tool")
 forbid(principal, action == Tactus::Action::"tool.board", resource)
-when { context.operator.role != "owner" && context.operator.role != "member" };
+when { context.operator.role != "owner" && context.operator.role != "member" && context.operator.role != "bot" };
 
 @id("cap_task_calls_per_hour")
 forbid(principal, action == Tactus::Action::"tool.task", resource)
