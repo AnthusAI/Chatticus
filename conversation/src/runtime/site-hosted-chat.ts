@@ -16,7 +16,7 @@ import type { ComputerHandoffDependencies } from "../turn/park.ts";
 import { handleProbe, type ProbeDependencies } from "../turn/probes.ts";
 import type { TurnProbeMessage } from "../domain/turn-admission.ts";
 import { defaultVendorPriceBook } from "../ledger/vendor-prices.ts";
-import { ensureFreshOpenAiApiKey, type ParameterReader } from "../lambdas/openai-key.ts";
+import { ensureFreshOpenAiApiKey, keepOpenAiApiKeyFresh, type ParameterReader } from "../lambdas/openai-key.ts";
 import { createEmbeddedChatApp, type EmbeddedChatAppDependencies } from "../http/embedded-chat-app.ts";
 
 export type SiteHostedChatResources = {
@@ -206,17 +206,22 @@ export function createSiteHostedRunHandler(
 		return dependencies;
 	};
 	return async (event, context) => {
-		for (const record of event.Records) {
-			const shared = await getDependencies();
-			await consumeRunJob(
-				jobFrom(record),
-				{
-					...shared,
-					runVisibility: new SqsRunVisibility(clients.sqs, resources.turnRunsQueueUrl, record.receiptHandle),
-					remainingMilliseconds: () => context.getRemainingTimeInMillis(),
-				},
-				async () => undefined,
-			);
+		const stopKeepingKeyFresh = keepOpenAiApiKeyFresh(environment, clients.parameters);
+		try {
+			for (const record of event.Records) {
+				const shared = await getDependencies();
+				await consumeRunJob(
+					jobFrom(record),
+					{
+						...shared,
+						runVisibility: new SqsRunVisibility(clients.sqs, resources.turnRunsQueueUrl, record.receiptHandle),
+						remainingMilliseconds: () => context.getRemainingTimeInMillis(),
+					},
+					async () => undefined,
+				);
+			}
+		} finally {
+			stopKeepingKeyFresh();
 		}
 	};
 }

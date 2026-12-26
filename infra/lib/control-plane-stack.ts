@@ -42,6 +42,8 @@ import {
   modelGatewaySigningKeyParameterName,
   operatorKeyParameterName,
   openAiApiKeyParameterName,
+  openAiIdentityProviderIdParameterName,
+  openAiServiceAccountIdParameterName,
   signupModeForEnvironment,
   webParameterPrefix,
 } from "./environments";
@@ -230,9 +232,35 @@ export class ControlPlaneStack extends cdk.Stack {
       "OpenAiKey",
       { parameterName: openAiParameterName },
     );
-    const openAiEnvironment = { OPENAI_API_KEY_PARAMETER: openAiParameterName };
+    const openAiIdentityProviderParameterName = openAiIdentityProviderIdParameterName(environmentName);
+    const openAiServiceAccountParameterName = openAiServiceAccountIdParameterName(environmentName);
+    const openAiEnvironment = {
+      OPENAI_API_KEY_PARAMETER: openAiParameterName,
+      OPENAI_IDENTITY_PROVIDER_ID_PARAMETER: openAiIdentityProviderParameterName,
+      OPENAI_SERVICE_ACCOUNT_ID_PARAMETER: openAiServiceAccountParameterName,
+    };
     const grantOpenAiKeyRead = (target: lambdaNodejs.NodejsFunction): void => {
       openAiParameter.grantRead(target);
+      target.addToRolePolicy(
+        new iam.PolicyStatement({
+          actions: ["ssm:GetParameter"],
+          resources: [openAiIdentityProviderParameterName, openAiServiceAccountParameterName].map(
+            (name) => `arn:aws:ssm:${this.region}:${this.account}:parameter${name}`,
+          ),
+        }),
+      );
+      target.addToRolePolicy(
+        new iam.PolicyStatement({
+          actions: ["sts:GetWebIdentityToken"],
+          resources: ["*"],
+          conditions: {
+            "ForAllValues:StringEquals": { "sts:IdentityTokenAudience": ["https://api.openai.com/v1"] },
+            Null: { "sts:IdentityTokenAudience": "false" },
+            NumericLessThanEquals: { "sts:DurationSeconds": 300 },
+            StringEquals: { "sts:SigningAlgorithm": "ES384" },
+          },
+        }),
+      );
       target.addToRolePolicy(
         new iam.PolicyStatement({
           actions: ["ssm:GetParameter"],
@@ -632,7 +660,7 @@ export class ControlPlaneStack extends cdk.Stack {
       "model-key-probe.ts",
       256,
       30,
-      "Every fifteen minutes lists models with the stored model key, so a dead key raises an alarm without any traffic.",
+      "Every fifteen minutes lists models with the credential in use (the stored model key or a federated token), so a dead key raises an alarm without any traffic.",
       { ...sharedEnvironment, ...openAiEnvironment },
     );
     grantOpenAiKeyRead(modelKeyProbeFunction);
