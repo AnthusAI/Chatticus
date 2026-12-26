@@ -73,6 +73,16 @@ function computerRepositoryArn(
   };
 }
 
+function undefinedOrRefused(environmentName: ChatticusCloudEnvironment, error: unknown): undefined {
+  if (environmentName === "development") {
+    return undefined;
+  }
+  const reason = error instanceof Error ? error.message : String(error);
+  throw new Error(
+    `Could not read the outputs of ${COMPUTERS_STACK_IDS[environmentName]} for the ${environmentName} control plane: ${reason}`,
+  );
+}
+
 function configFromContext(
   scope: Construct,
   environmentName: ChatticusCloudEnvironment,
@@ -166,8 +176,8 @@ function lookupComputersHostStart(
       computerRepositoryArn: repository.repositoryArn,
       computerImageUri: repository.imageUri,
     };
-  } catch {
-    return undefined;
+  } catch (error) {
+    return undefinedOrRefused(environmentName, error);
   }
 }
 
@@ -270,8 +280,8 @@ function lookupComputersOwnerStart(
       return undefined;
     }
     return { taskDefinition, taskRoleArn, executionRoleArn, snapshotBucketName };
-  } catch {
-    return undefined;
+  } catch (error) {
+    return undefinedOrRefused(environmentName, error);
   }
 }
 
