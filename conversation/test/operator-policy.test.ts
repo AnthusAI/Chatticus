@@ -3,7 +3,7 @@ import { HOST_POLICY_UNREACHABLE_REASON } from "../src/policy/dogwood/remote-ope
 import { OperatorPolicyDecider, POLICY_UNAVAILABLE_REASON, POLICY_UNKNOWN_TOOL_REASON } from "../src/policy/dogwood/operator-policy-decider.ts";
 import { PLATFORM_OPERATOR_POLICY_SOURCE, ruleIdentifiersOf } from "../src/policy/dogwood/operator-policy.ts";
 import { InMemoryPolicyHistoryStore } from "../src/policy/dogwood/policy-history-store.ts";
-import { DOGWOOD_TOOL_INPUT_FIELDS, buildToolActionSchema } from "../src/policy/dogwood/tool-action-schema.ts";
+import { DOGWOOD_TOOL_INPUT_FIELDS, buildToolActionSchema, programNameOfCommand } from "../src/policy/dogwood/tool-action-schema.ts";
 import { loadDogwoodModule } from "../src/policy/dogwood/dogwood-module.ts";
 
 const scope = { tenantId: "anthus", botId: "ada", channelId: "general" };
@@ -97,5 +97,15 @@ describe("the operator policy decider", () => {
 		store.failAppends = true;
 		const decider = deciderOver(store, 1_800_000_000_000);
 		expect(await decider.decide("read_workspace", { path: "/workspace/a" })).toMatchObject({ allowed: false });
+	});
+});
+
+describe("the program of a terminal command", () => {
+	it("is the plain name of the first word and never an assignment or a path's directories", () => {
+		expect(programNameOfCommand("  /usr/bin/git status")).toBe("git");
+		expect(programNameOfCommand("TOKEN=abc123 curl x")).toBe("other");
+		expect(programNameOfCommand("sk-live-abcdef0123456789 --flag")).toBe("other");
+		expect(programNameOfCommand("")).toBe("other");
+		expect(programNameOfCommand("$(whoami)")).toBe("other");
 	});
 });

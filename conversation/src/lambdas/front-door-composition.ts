@@ -26,6 +26,7 @@ import { StoreOverlayAuditSink } from "../domain/file-audit.ts";
 import { DynamoComputerActionStore } from "../store/action-store.ts";
 import { DynamoMessagingStore } from "../store/dynamo-messaging-store.ts";
 import { DynamoPolicyStore } from "../store/policy-store.ts";
+import { DynamoPolicyDenialStore } from "../policy/dogwood/policy-denial-store.ts";
 import { DynamoPolicyHistoryStore } from "../policy/dogwood/policy-history-store.ts";
 import { DynamoTurnControlStore } from "../store/turn-store.ts";
 import { DynamoGatewayObservationSink } from "../ledger/gateway-observation.ts";
@@ -170,7 +171,9 @@ export async function composeFrontDoorApp(
 	const [invokeKey = ""] = await invokeKeys();
 	const operatorKey = await requiredParameter(clients.parameters, requiredIn(environment, "CHATTICUS_OPERATOR_KEY_PARAMETER_NAME"));
 	const deploymentAwsAccountId = deploymentAwsAccountIdFrom(environment);
-	await refreshOpenAiApiKey(environment, clients.parameters);
+	await refreshOpenAiApiKey(environment, clients.parameters).catch((error: unknown) => {
+		console.log(JSON.stringify({ component: "openai-key", event: "cold_start_without_model_credential", errorName: error instanceof Error ? error.name : "unknown" }));
+	});
 	const userPoolId = await requiredParameter(clients.parameters, requiredIn(environment, "CHATTICUS_COGNITO_USER_POOL_ID_PARAMETER"));
 	const clientId = await requiredParameter(clients.parameters, requiredIn(environment, "CHATTICUS_COGNITO_APP_CLIENT_ID_PARAMETER"));
 	const integrationTest = await loadIntegrationTestAuthConfig({
@@ -215,6 +218,7 @@ export async function composeFrontDoorApp(
 					modelSpend: new DynamoModelSpendReader({ client, tableName: messagingTableName }),
 					monthlyModelSpendCeilingUsd: monthlyModelSpendCeilingUsdFrom(environment),
 					policyHistory: new DynamoPolicyHistoryStore(client, messagingTableName),
+					policyDenials: new DynamoPolicyDenialStore(client, messagingTableName),
 					memberships: store,
 					newPolicyEventIdentifier: () => randomUUID(),
 				};

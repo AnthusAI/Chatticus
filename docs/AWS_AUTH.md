@@ -64,7 +64,7 @@ Legitimate `AccessKeyId` / `AWS_ACCESS_KEY_ID` references are limited to:
 
 The deploy roles trust the OIDC subject `repo:AnthusAI/Chatticus:environment:<name>`, so any workflow that
 declares `environment: production` could assume the production role. The GitHub environments therefore allow
-deployments only from one branch: `staging` and `production` from `main`, `development` from `develop`. This is a
+deployments only from one branch: `staging` and `production` from `main`, `development` from `develop` and `main`. Development deploys start from a completed CI run (`workflow_run`), and GitHub runs those workflow files from the default branch, so they deploy under `main`'s name. This is a
 branch restriction, not an approval: no environment has a required reviewer or a wait timer.
 
 Verify from a shell logged in as a repository admin (the check reads settings that need admin access, so it does not

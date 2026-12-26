@@ -23,6 +23,24 @@ A manifest (`web/lib/panel-plugin-manifest.ts`) names the plugin, the custom ele
 - `isolation` defaults to `inline` (light DOM in the page, sharing the Chatticus CSS variables). `iframe` is reserved for the browser tab and third-party plugins and is refused by the loader until its `postMessage` bridge exists.
 - The `card` size is declared and validated, but nothing renders cards in the transcript yet.
 
+## Two manifest shapes: Pi Roam's `plugin.json` and ours
+
+Pi Roam (Earendil's app on the Pi libraries, public alpha) describes a plugin with a `plugin.json` holding `name`, `version`, `title`, `description`, `icon`, `requires` and `default`, and its schema refuses any other field. A plugin folder can therefore carry two files:
+
+- `plugin.json` is the Roam-shaped file. It stays valid for Roam's own `pi-roam plugin check`. Here `name` is the plugin's identity (our `id`, dotted such as `acme.polls`), `title` is the display name (our `name`), and `description`, `icon`, `requires` and `default` carry over (`default: "off"` becomes `enabledByDefault: false`).
+- `chatticus.json`, beside it, holds what only Chatticus understands: `entry`, `isolation`, `elements`, `sizes`, `handles` and `permissions`.
+
+Give the workspace the URL of `plugin.json` in `NEXT_PUBLIC_PANEL_PLUGIN_MANIFEST_URLS`; it fetches `chatticus.json` from the same folder and merges them (`parseRoamStylePanelPluginManifest`). A single-file manifest in the older shape (`id`, `name`, and the Chatticus fields together) still works.
+
+What does not align, and why:
+
+- Roam's code contract is TypeScript. A plugin's server and view facets are written against `@earendil-works/pi-roam/v1` and render as React inside Roam's page. Ours is a custom element that bundles its own React, so one plugin cannot yet run in both hosts. A plugin that wants both ships a Roam facet and a Chatticus element from the same repository.
+- Roam's icons are a fixed list of Material names. Ours are Lucide names, and the manifest accepts any string.
+- Roam gives every plugin full access to its owner's machine and has no sandbox. Our `permissions` and the planned iframe isolation exist for a multi-tenant platform and have no Roam counterpart.
+- Roam's objects are server-side "kinds" with roles and ticks. Our `handles` only names the object types a panel opens.
+
+No Roam code is copied. The Pi Roam package declares no license, so only its published field names are mirrored.
+
 ## What the host gives the element
 
 The host creates the element and assigns the property `chatticus`, again each time anything changes:

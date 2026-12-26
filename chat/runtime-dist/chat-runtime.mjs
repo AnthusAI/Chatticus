@@ -1,6 +1,6 @@
 // conversation/src/runtime/site-hosted-chat.ts
 import { randomUUID as randomUUID3 } from "node:crypto";
-import { DynamoDBClient as DynamoDBClient3 } from "@aws-sdk/client-dynamodb";
+import { DynamoDBClient as DynamoDBClient4 } from "@aws-sdk/client-dynamodb";
 import { S3Client } from "@aws-sdk/client-s3";
 import { SQSClient } from "@aws-sdk/client-sqs";
 import { SSMClient as SSMClient2 } from "@aws-sdk/client-ssm";
@@ -251,6 +251,11 @@ var ActorNotInChannelError = class extends DomainError {
     super("actor_not_in_channel", message);
   }
 };
+var MessageBodyTooLargeError = class extends DomainError {
+  constructor(message) {
+    super("message_body_too_large", message);
+  }
+};
 var IdempotencyKeyReuseError = class extends DomainError {
   constructor(message) {
     super("idempotency_key_reused", message);
@@ -411,6 +416,9 @@ function statusFor(error) {
   if (error instanceof IdempotencyKeyReuseError) {
     return 409;
   }
+  if (error instanceof MessageBodyTooLargeError) {
+    return 413;
+  }
   if (error instanceof IdempotencyReservationBusyError) {
     return 409;
   }
@@ -564,8 +572,51 @@ function decodeChannel(item) {
     nextSeq: Number(nextSeq)
   };
 }
-function encodeMessage(message) {
+var MESSAGE_BODY_INLINE_BYTES = 25e4;
+var MESSAGE_BODY_PART_BYTES = 3e5;
+var MESSAGE_BODY_MAX_BYTES = 2e6;
+function messagePartSortKey(seq, part) {
+  return `${messageSortKey(seq)}#p${String(part).padStart(4, "0")}`;
+}
+function splitBody(body, limit) {
+  const pieces = [];
+  let current = "";
+  let bytes = 0;
+  for (const character of body) {
+    const size = Buffer.byteLength(character, "utf8");
+    if (bytes + size > limit) {
+      pieces.push(current);
+      current = "";
+      bytes = 0;
+    }
+    current += character;
+    bytes += size;
+  }
+  pieces.push(current);
+  return pieces;
+}
+function encodeMessageItems(message) {
+  const bytes = Buffer.byteLength(message.body, "utf8");
+  if (bytes > MESSAGE_BODY_MAX_BYTES) {
+    throw new MessageBodyTooLargeError(`A message body of ${bytes} bytes exceeds the ${MESSAGE_BODY_MAX_BYTES} bytes a channel record keeps.`);
+  }
+  const row = encodeMessage(message);
+  if (bytes <= MESSAGE_BODY_INLINE_BYTES) return { row, parts: [] };
+  const pieces = splitBody(message.body, MESSAGE_BODY_PART_BYTES);
+  row.body = { S: "" };
+  row.body_parts = { N: String(pieces.length) };
+  const partition = row.pk;
   return {
+    row,
+    parts: pieces.map((piece, index) => ({
+      pk: partition,
+      sk: { S: messagePartSortKey(message.seq, index + 1) },
+      body: { S: piece }
+    }))
+  };
+}
+function encodeMessage(message) {
+  const item = {
     pk: { S: `${message.tenantId}#channel#${message.channelId}` },
     sk: { S: messageSortKey(message.seq) },
     tenant_id: { S: message.tenantId },
@@ -578,8 +629,13 @@ function encodeMessage(message) {
     addressed_to_bot_id: { S: message.addressedToBotId ?? "" },
     created_at: { S: formatIsoDateTime(message.createdAt) }
   };
+  if (message.origin !== void 0) item.origin = { S: JSON.stringify(message.origin) };
+  if (message.activity !== void 0) item.activity = { S: JSON.stringify(message.activity) };
+  if (message.inReplyToSeq !== void 0) item.in_reply_to_seq = { N: String(message.inReplyToSeq) };
+  if (message.deletedAt !== void 0) item.deleted_at = { S: formatIsoDateTime(message.deletedAt) };
+  return item;
 }
-function decodeMessage(item) {
+function decodeMessage(item, parts = []) {
   return {
     messageId: requireString2(item, "message_id", "message"),
     channelId: requireString2(item, "channel_id", "message"),
@@ -587,9 +643,13 @@ function decodeMessage(item) {
     seq: Number(item.seq?.N),
     authorKind: requireString2(item, "author_kind", "message"),
     authorId: requireString2(item, "author_id", "message"),
-    body: item.body?.S ?? "",
+    body: parts.length === 0 ? item.body?.S ?? "" : parts.map((part) => part.body?.S ?? "").join(""),
     addressedToBotId: item.addressed_to_bot_id?.S || null,
-    createdAt: new Date(requireString2(item, "created_at", "message"))
+    createdAt: new Date(requireString2(item, "created_at", "message")),
+    ...item.origin?.S === void 0 ? {} : { origin: JSON.parse(item.origin.S) },
+    ...item.activity?.S === void 0 ? {} : { activity: JSON.parse(item.activity.S) },
+    ...item.in_reply_to_seq?.N === void 0 ? {} : { inReplyToSeq: Number(item.in_reply_to_seq.N) },
+    ...item.deleted_at?.S === void 0 ? {} : { deletedAt: new Date(item.deleted_at.S) }
   };
 }
 
@@ -877,90 +937,8 @@ function decode3(item) {
   };
 }
 
-// conversation/src/store/codecs/idempotency.ts
-function encode4(value) {
-  const item = {
-    pk: { S: value.pk },
-    sk: { S: value.sk },
-    tenant_id: { S: value.tenantId },
-    channel_id: { S: value.channelId },
-    message_id: { S: value.messageId },
-    seq: { N: String(value.seq) },
-    author_kind: { S: value.authorKind },
-    author_id: { S: value.authorId },
-    body: { S: value.body },
-    addressed_to_bot_id: { S: value.addressedToBotId ?? "" },
-    created_at: { S: value.createdAt }
-  };
-  if (value.turnId !== void 0) {
-    item.turn_id = { S: value.turnId };
-  }
-  if (value.origin !== void 0) {
-    item.origin = { S: value.origin };
-  }
-  return item;
-}
-function decode4(item) {
-  const pk = item.pk?.S;
-  if (!pk) {
-    throw new Error("malformed idempotency item: pk");
-  }
-  const sk = item.sk?.S;
-  if (!sk) {
-    throw new Error("malformed idempotency item: sk");
-  }
-  const tenantId = item.tenant_id?.S;
-  if (!tenantId) {
-    throw new Error("malformed idempotency item: tenant_id");
-  }
-  const channelId = item.channel_id?.S;
-  if (!channelId) {
-    throw new Error("malformed idempotency item: channel_id");
-  }
-  const messageId = item.message_id?.S;
-  if (!messageId) {
-    throw new Error("malformed idempotency item: message_id");
-  }
-  const seqStr = item.seq?.N;
-  if (!seqStr) {
-    throw new Error("malformed idempotency item: seq");
-  }
-  const authorKind = item.author_kind?.S;
-  if (!authorKind) {
-    throw new Error("malformed idempotency item: author_kind");
-  }
-  const authorId = item.author_id?.S;
-  if (!authorId) {
-    throw new Error("malformed idempotency item: author_id");
-  }
-  const body = item.body?.S;
-  if (!body) {
-    throw new Error("malformed idempotency item: body");
-  }
-  const createdAt = item.created_at?.S;
-  if (!createdAt) {
-    throw new Error("malformed idempotency item: created_at");
-  }
-  const addressedToBotId = item.addressed_to_bot_id?.S || void 0;
-  return {
-    pk,
-    sk,
-    tenantId,
-    channelId,
-    messageId,
-    seq: Number(seqStr),
-    authorKind,
-    authorId,
-    body,
-    addressedToBotId,
-    createdAt,
-    turnId: item.turn_id?.S,
-    origin: item.origin?.S
-  };
-}
-
 // conversation/src/store/codecs/identity.ts
-function encode5(value) {
+function encode4(value) {
   return {
     pk: { S: `user#${value.userId}` },
     sk: { S: "identity" },
@@ -969,7 +947,7 @@ function encode5(value) {
     created_at: { S: formatIsoDateTime(value.createdAt) }
   };
 }
-function decode5(item) {
+function decode4(item) {
   const userId = item.user_id?.S;
   if (!userId) {
     throw new Error("malformed identity item: user_id");
@@ -990,7 +968,7 @@ function decode5(item) {
 }
 
 // conversation/src/store/codecs/invitation.ts
-function encode6(value) {
+function encode5(value) {
   return {
     pk: { S: `${value.tenantId}#org` },
     sk: { S: `invite#${value.invitationId}` },
@@ -1004,7 +982,7 @@ function encode6(value) {
     created_at: { S: formatIsoDateTime(value.createdAt) }
   };
 }
-function decode6(item) {
+function decode5(item) {
   const invitationId = item.invitation_id?.S;
   if (!invitationId) {
     throw new Error("malformed invitation item: invitation_id");
@@ -1055,7 +1033,7 @@ function encodeOutcome(outcome) {
   return { B: gzipSync(Buffer.from(outcome, "utf8")) };
 }
 var epochSeconds3 = (moment) => ({ N: String(Math.floor(moment.getTime() / 1e3)) });
-function encode7(value) {
+function encode6(value) {
   const key = liveFileOperationKey(value.tenantId, value.operationId);
   const item = {
     pk: { S: key.pk },
@@ -1084,7 +1062,7 @@ function required2(item, name) {
   if (value === void 0 || value === "") throw new Error(`malformed file request item: ${name}`);
   return value;
 }
-function decode7(item) {
+function decode6(item) {
   const generation = item.generation?.N;
   const expiresAt = item.expires_at?.N;
   if (generation === void 0) throw new Error("malformed file request item: generation");
@@ -1113,7 +1091,7 @@ function isExpired(operation, now2) {
 }
 
 // conversation/src/store/codecs/membership.ts
-function encode8(value) {
+function encode7(value) {
   return {
     pk: { S: `${value.tenantId}#org` },
     sk: { S: `member#${value.userId}` },
@@ -1123,7 +1101,7 @@ function encode8(value) {
     joined_at: { S: formatIsoDateTime(value.joinedAt) }
   };
 }
-function decode8(item) {
+function decode7(item) {
   const tenantId = item.tenant_id?.S;
   if (!tenantId) {
     throw new Error("malformed membership item: tenant_id");
@@ -1149,7 +1127,7 @@ function decode8(item) {
 }
 
 // conversation/src/store/codecs/organization.ts
-function encode9(value) {
+function encode8(value) {
   const item = {
     pk: { S: `${value.tenantId}#org` },
     sk: { S: "meta" },
@@ -1182,7 +1160,7 @@ function encode9(value) {
   }
   return item;
 }
-function decode9(item) {
+function decode8(item) {
   const tenantId = item.tenant_id?.S;
   if (!tenantId) {
     throw new Error("malformed organization item: tenant_id");
@@ -1222,7 +1200,7 @@ function decode9(item) {
 }
 
 // conversation/src/store/codecs/task.ts
-function encode10(value) {
+function encode9(value) {
   const item = {
     pk: { S: `${value.tenantId}#task#${value.taskId}` },
     sk: { S: "meta" },
@@ -1246,7 +1224,7 @@ function encode10(value) {
   }
   return item;
 }
-function decode10(item) {
+function decode9(item) {
   const taskId = item.task_id?.S;
   if (!taskId) {
     throw new Error("malformed task item: task_id");
@@ -1281,7 +1259,7 @@ function decode10(item) {
 }
 
 // conversation/src/store/codecs/worker.ts
-function encode11(value) {
+function encode10(value) {
   const item = {
     pk: { S: `${value.tenantId}#roster` },
     sk: { S: `worker#${value.workerId}` },
@@ -1309,7 +1287,7 @@ function encode11(value) {
   }
   return item;
 }
-function decode11(item) {
+function decode10(item) {
   const workerId = item.worker_id?.S;
   if (!workerId) {
     throw new Error("malformed worker item: worker_id");
@@ -1444,10 +1422,10 @@ var DynamoMessagingStore = class {
       return null;
     }
     const item = await this.get(userPartition(lookup.user_id?.S ?? ""), "identity");
-    return item === null ? null : decode5(item);
+    return item === null ? null : decode4(item);
   }
   async putIdentity(identity) {
-    await this.put(encode5(identity));
+    await this.put(encode4(identity));
     await this.put({
       pk: { S: `identity_lookup#${identity.email}` },
       sk: { S: "meta" },
@@ -1462,7 +1440,7 @@ var DynamoMessagingStore = class {
   }
   async putOrganization(organization) {
     await this.put(
-      encode9({
+      encode8({
         tenantId: organization.tenantId,
         name: organization.name,
         status: organization.status,
@@ -1502,7 +1480,7 @@ var DynamoMessagingStore = class {
     return item === null ? null : this.membershipFromItem(item);
   }
   async putMembership(membership) {
-    await this.put(encode8(membership));
+    await this.put(encode7(membership));
     await this.put({
       pk: { S: userPartition(membership.userId) },
       sk: { S: `org#${membership.tenantId}` },
@@ -1524,7 +1502,7 @@ var DynamoMessagingStore = class {
     return canonical === null ? null : this.invitationFromItem(canonical);
   }
   async putInvitation(invitation) {
-    await this.put(encode6(invitation));
+    await this.put(encode5(invitation));
     await this.put({
       pk: { S: `invitation_lookup#${invitation.invitationId}` },
       sk: { S: "meta" },
@@ -1714,6 +1692,14 @@ var DynamoMessagingStore = class {
     }
     return channels.sort((left, right) => compareStrings(left.channelId, right.channelId));
   }
+  async deleteChannelUserIndex(tenantId, channelId, userId) {
+    await this.client.send(
+      new DeleteItemCommand({
+        TableName: this.tableName,
+        Key: { pk: { S: rosterPartition(tenantId) }, sk: { S: `channel#${userId}#${channelId}` } }
+      })
+    );
+  }
   async resolveChannelTenant(channelId) {
     const item = await this.get(`channel_lookup#${channelId}`, "meta");
     return item?.tenant_id?.S ?? null;
@@ -1734,45 +1720,18 @@ var DynamoMessagingStore = class {
   async getPostIdempotency(tenantId, idempotencyKey) {
     const key = postIdempotencyKey(tenantId, idempotencyKey);
     const item = await this.get(key.pk, key.sk);
-    if (item === null) {
+    const channelId = item?.channel_id?.S;
+    const seq = item?.seq?.N;
+    if (item === null || channelId === void 0 || seq === void 0) {
       return null;
     }
-    const decoded = decode4(item);
-    return {
-      message: {
-        messageId: decoded.messageId,
-        channelId: decoded.channelId,
-        tenantId: decoded.tenantId,
-        seq: decoded.seq,
-        authorKind: decoded.authorKind,
-        authorId: decoded.authorId,
-        body: decoded.body,
-        addressedToBotId: decoded.addressedToBotId ?? null,
-        createdAt: new Date(decoded.createdAt),
-        ...decoded.origin === void 0 ? {} : { origin: JSON.parse(decoded.origin) }
-      },
-      turnId: decoded.turnId ?? null
-    };
-  }
-  async putPostIdempotency(tenantId, idempotencyKey, message, turnId) {
-    const key = postIdempotencyKey(tenantId, idempotencyKey);
-    await this.put(
-      encode4({
-        pk: key.pk,
-        sk: key.sk,
-        tenantId,
-        channelId: message.channelId,
-        messageId: message.messageId,
-        seq: message.seq,
-        authorKind: message.authorKind,
-        authorId: message.authorId,
-        body: message.body,
-        addressedToBotId: message.addressedToBotId ?? void 0,
-        createdAt: message.createdAt.toISOString(),
-        turnId: turnId ?? void 0,
-        origin: message.origin === void 0 ? void 0 : JSON.stringify(message.origin)
-      })
-    );
+    const partition = channelPartition(tenantId, channelId);
+    const row = await this.get(partition, messageSortKey(Number(seq)));
+    if (row === null) {
+      return null;
+    }
+    const parts = row.body_parts === void 0 ? [] : await this.queryPrefix(partition, `${messageSortKey(Number(seq))}#p`);
+    return { message: decodeMessage(row, parts), turnId: item.turn_id?.S ?? null };
   }
   async reservePostIdempotency(tenantId, idempotencyKey, fingerprint, candidate, now2) {
     const key = postIdempotencyKey(tenantId, idempotencyKey);
@@ -1860,7 +1819,7 @@ var DynamoMessagingStore = class {
       await this.client.send(new UpdateItemCommand({
         TableName: this.tableName,
         Key: { pk: { S: key.pk }, sk: { S: key.sk } },
-        UpdateExpression: "SET reservation_state = :complete, channel_id = :channel, message_id = :message, seq = :seq, author_kind = :author_kind, author_id = :author_id, body = :body, addressed_to_bot_id = :addressed, created_at = :created" + (turnId === null ? " REMOVE turn_id" : ", turn_id = :turn"),
+        UpdateExpression: "SET reservation_state = :complete, channel_id = :channel, message_id = :message, seq = :seq, created_at = :created" + (turnId === null ? " REMOVE turn_id" : ", turn_id = :turn"),
         ConditionExpression: "reservation_state = :pending AND reservation_owner = :owner AND lease_expires_at > :now",
         ExpressionAttributeValues: {
           ":complete": { S: "complete" },
@@ -1870,10 +1829,6 @@ var DynamoMessagingStore = class {
           ":channel": { S: message.channelId },
           ":message": { S: message.messageId },
           ":seq": { N: String(message.seq) },
-          ":author_kind": { S: message.authorKind },
-          ":author_id": { S: message.authorId },
-          ":body": { S: message.body },
-          ":addressed": { S: message.addressedToBotId ?? "" },
           ":created": { S: message.createdAt.toISOString() },
           ...turnId === null ? {} : { ":turn": { S: turnId } }
         }
@@ -1907,19 +1862,63 @@ var DynamoMessagingStore = class {
     };
   }
   async putMessage(message) {
-    await this.put(encodeMessage(message));
+    const { row, parts } = encodeMessageItems(message);
+    if (parts.length > 0) {
+      const taken = await this.get(channelPartition(message.tenantId, message.channelId), messageSortKey(message.seq));
+      if (taken !== null && taken.message_id?.S !== message.messageId) {
+        throw new Error(`channel record seq ${message.seq} already holds a different message`);
+      }
+      for (const part of parts) await this.put(part);
+    }
+    try {
+      await this.client.send(
+        new PutItemCommand2({
+          TableName: this.tableName,
+          Item: row,
+          ConditionExpression: "attribute_not_exists(sk) OR message_id = :messageId",
+          ExpressionAttributeValues: { ":messageId": { S: message.messageId } }
+        })
+      );
+    } catch (error) {
+      if (error instanceof ConditionalCheckFailedException) {
+        throw new Error(`channel record seq ${message.seq} already holds a different message`, { cause: error });
+      }
+      throw error;
+    }
+  }
+  async tombstoneMessage(tenantId, channelId, seq, deletedAt) {
+    try {
+      await this.client.send(
+        new UpdateItemCommand({
+          TableName: this.tableName,
+          Key: { pk: { S: channelPartition(tenantId, channelId) }, sk: { S: messageSortKey(seq) } },
+          UpdateExpression: "SET deleted_at = :deletedAt, body = :empty REMOVE activity, origin, body_parts",
+          ConditionExpression: "attribute_exists(sk)",
+          ExpressionAttributeValues: { ":deletedAt": { S: formatIsoDateTime(deletedAt) }, ":empty": { S: "" } }
+        })
+      );
+    } catch (error) {
+      if (error instanceof ConditionalCheckFailedException) return false;
+      throw error;
+    }
+    for (const part of await this.queryPrefix(channelPartition(tenantId, channelId), `${messageSortKey(seq)}#p`)) {
+      await this.client.send(new DeleteItemCommand({ TableName: this.tableName, Key: { pk: part.pk, sk: part.sk } }));
+    }
+    return true;
   }
   async listMessages(tenantId, channelId, afterSeq) {
-    const messages = [];
+    const rows = [];
+    const parts = /* @__PURE__ */ new Map();
     let exclusiveStartKey;
     do {
       const response = await this.client.send(
         new QueryCommand2({
           TableName: this.tableName,
-          KeyConditionExpression: "pk = :pk AND sk > :sk",
+          KeyConditionExpression: "pk = :pk AND sk BETWEEN :low AND :high",
           ExpressionAttributeValues: {
             ":pk": { S: channelPartition(tenantId, channelId) },
-            ":sk": { S: messageSortKey(afterSeq) }
+            ":low": { S: messageSortKey(afterSeq + 1) },
+            ":high": { S: "msg#~" }
           },
           ConsistentRead: true,
           Limit: this.queryPageLimit,
@@ -1927,27 +1926,32 @@ var DynamoMessagingStore = class {
         })
       );
       for (const item of response.Items ?? []) {
-        if (item.sk?.S?.startsWith("msg#")) {
-          messages.push(decodeMessage(item));
+        const sortKey = item.sk?.S ?? "";
+        if (!sortKey.startsWith("msg#")) continue;
+        if (sortKey.includes("#p")) {
+          const seq = Number(sortKey.slice(4, 14));
+          parts.set(seq, [...parts.get(seq) ?? [], item]);
+        } else {
+          rows.push(item);
         }
       }
       exclusiveStartKey = response.LastEvaluatedKey;
     } while (exclusiveStartKey !== void 0);
-    return messages.sort((left, right) => left.seq - right.seq);
+    return rows.map((row) => decodeMessage(row, parts.get(Number(row.seq?.N)) ?? [])).sort((left, right) => left.seq - right.seq);
   }
   async putWorker(worker) {
-    await this.put(encode11({ ...worker, capabilities: [...worker.capabilities] }));
+    await this.put(encode10({ ...worker, capabilities: [...worker.capabilities] }));
   }
   async getWorker(tenantId, workerId) {
     const item = await this.get(rosterPartition(tenantId), `worker#${workerId}`);
-    return item === null ? null : decode11(item);
+    return item === null ? null : decode10(item);
   }
   async listWorkers(tenantId) {
     const items = await this.queryPrefix(rosterPartition(tenantId), "worker#");
-    return items.map(decode11).sort((left, right) => compareStrings(left.workerId, right.workerId));
+    return items.map(decode10).sort((left, right) => compareStrings(left.workerId, right.workerId));
   }
   async putTask(task) {
-    await this.put(encode10(task));
+    await this.put(encode9(task));
     await this.put({
       pk: { S: rosterPartition(task.tenantId) },
       sk: { S: `task#${task.userId}#${task.taskId}` },
@@ -1958,7 +1962,7 @@ var DynamoMessagingStore = class {
   }
   async getTask(tenantId, taskId) {
     const item = await this.get(`${tenantId}#task#${taskId}`, "meta");
-    return item === null ? null : decode10(item);
+    return item === null ? null : decode9(item);
   }
   async listTasks(tenantId, userId) {
     const rows = await this.queryPrefix(rosterPartition(tenantId), `task#${userId}#`);
@@ -2360,7 +2364,7 @@ var DynamoMessagingStore = class {
               {
                 Put: {
                   TableName: this.tableName,
-                  Item: encode7(operation),
+                  Item: encode6(operation),
                   ConditionExpression: "attribute_not_exists(pk)"
                 }
               }
@@ -2380,12 +2384,12 @@ var DynamoMessagingStore = class {
     const key = liveFileOperationKey(tenantId, operationId);
     const item = await this.get(key.pk, key.sk);
     if (item === null) return null;
-    const operation = decode7(item);
+    const operation = decode6(item);
     return isExpired(operation, now2) ? null : operation;
   }
   async listLiveFileOperations(tenantId, now2) {
     const rows = await this.queryPrefix(liveFileOperationPartition(tenantId), "op#");
-    return rows.map((row) => decode7(row)).filter((operation) => !isExpired(operation, now2)).sort((left, right) => left.queuedAt.getTime() - right.queuedAt.getTime() || compareStrings(left.operationId, right.operationId));
+    return rows.map((row) => decode6(row)).filter((operation) => !isExpired(operation, now2)).sort((left, right) => left.queuedAt.getTime() - right.queuedAt.getTime() || compareStrings(left.operationId, right.operationId));
   }
   async countOpenLiveFileOperations(tenantId, now2) {
     let count = 0;
@@ -2480,7 +2484,7 @@ var DynamoMessagingStore = class {
           ReturnValues: "ALL_NEW"
         })
       );
-      return decode7(response.Attributes);
+      return decode6(response.Attributes);
     } catch (error) {
       if (error instanceof ConditionalCheckFailedException) return null;
       throw error;
@@ -2604,7 +2608,7 @@ var DynamoMessagingStore = class {
     }
   }
   organizationFromItem(item) {
-    const decoded = decode9(item);
+    const decoded = decode8(item);
     return {
       tenantId: decoded.tenantId,
       name: decoded.name,
@@ -2621,11 +2625,11 @@ var DynamoMessagingStore = class {
     };
   }
   membershipFromItem(item) {
-    const decoded = decode8(item);
+    const decoded = decode7(item);
     return { ...decoded, role: decoded.role };
   }
   invitationFromItem(item) {
-    const decoded = decode6(item);
+    const decoded = decode5(item);
     return {
       ...decoded,
       role: decoded.role,
@@ -3420,6 +3424,7 @@ async function allocateSeq(store, tenantId, channelId) {
 }
 var mailboxItemAttributes = (item) => ({
   ...item.origin === void 0 ? {} : { origin: { S: JSON.stringify(item.origin) } },
+  ...Buffer.byteLength(item.body, "utf8") > MESSAGE_BODY_INLINE_BYTES ? { body_in_record: { BOOL: true } } : {},
   pk: { S: mailboxPartitionKey(item.tenantId, item.botId, item.channelId) },
   sk: { S: mailboxSortKey(item.seq) },
   tenant_id: { S: item.tenantId },
@@ -3430,7 +3435,7 @@ var mailboxItemAttributes = (item) => ({
   author_kind: { S: item.authorKind },
   author_id: { S: item.authorId },
   addressed_to_bot_id: { S: item.addressedToBotId ?? "" },
-  body: { S: item.body },
+  body: { S: Buffer.byteLength(item.body, "utf8") > MESSAGE_BODY_INLINE_BYTES ? "" : item.body },
   created_at: { S: item.createdAt }
 });
 var MAILBOX_PUT_CONDITION = "attribute_not_exists(sk) OR message_id = :messageId";
@@ -3480,7 +3485,8 @@ async function list(store, tenantId, botId, channelId, afterSeq = 0) {
         addressedToBotId: addressed === "" ? null : addressed,
         body: raw.body?.S ?? "",
         createdAt: raw.created_at?.S ?? "",
-        ...raw.origin?.S === void 0 ? {} : { origin: JSON.parse(raw.origin.S) }
+        ...raw.origin?.S === void 0 ? {} : { origin: JSON.parse(raw.origin.S) },
+        ...raw.body_in_record?.BOOL === true ? { bodyInRecord: true } : {}
       });
     }
     startKey = page2.LastEvaluatedKey;
@@ -3488,10 +3494,13 @@ async function list(store, tenantId, botId, channelId, afterSeq = 0) {
   return items;
 }
 async function remove(store, item) {
+  await removeAt(store, item.tenantId, item.botId, item.channelId, item.seq);
+}
+async function removeAt(store, tenantId, botId, channelId, seq) {
   await store.client.send(
     new DeleteItemCommand2({
       TableName: store.tableName,
-      Key: { pk: { S: mailboxPartitionKey(item.tenantId, item.botId, item.channelId) }, sk: { S: mailboxSortKey(item.seq) } }
+      Key: { pk: { S: mailboxPartitionKey(tenantId, botId, channelId) }, sk: { S: mailboxSortKey(seq) } }
     })
   );
 }
@@ -4733,18 +4742,18 @@ var snapshotKey = (storageId, seq, fence) => `${snapshotPrefix(storageId)}${Stri
 var pad = (value) => String(value).padStart(16, "0");
 var digest = (value) => createHash("sha256").update(value).digest("base64url");
 var parse = (text3) => JSON.parse(text3);
-var encode12 = (value) => JSON.stringify(value);
+var encode11 = (value) => JSON.stringify(value);
 var scopeKey = (scope) => {
   switch (scope.kind) {
     case "session":
-      return encode12(["session"]);
+      return encode11(["session"]);
     case "conversation":
-      return encode12(["conversation", scope.conversationId]);
+      return encode11(["conversation", scope.conversationId]);
     case "task":
-      return encode12(["task", scope.taskId]);
+      return encode11(["task", scope.taskId]);
   }
 };
-var addressKey = (address) => encode12([address.kind, scopeKey(address.scope), address.key === void 0 ? ["singleton"] : ["family", address.key]]);
+var addressKey = (address) => encode11([address.kind, scopeKey(address.scope), address.key === void 0 ? ["singleton"] : ["family", address.key]]);
 var recordAddressKey = (record) => addressKey({ kind: record.kind, scope: record.scope, key: record.key });
 var isAliveAt = (record, at) => {
   if (at === "current") return record.retiredAt === void 0;
@@ -4912,7 +4921,7 @@ async function writeSnapshotObject(dependencies, storageId) {
       new PutObjectCommand({
         Bucket: bucket,
         Key: snapshotKey(storageId, throughSeq, fence),
-        Body: encode12(snapshot),
+        Body: encode11(snapshot),
         ContentType: "application/json",
         IfNoneMatch: "*"
       })
@@ -5072,7 +5081,7 @@ var IndexedStorage = class _IndexedStorage {
     let objectWritten = false;
     const key = commitKey(this.storageId, seq, fence);
     try {
-      const detached = parse(encode12(writes));
+      const detached = parse(encode11(writes));
       const resolved = await this.resolveDocumentCopies(detached);
       this.checkBatchIds(resolved);
       const actions = this.prepareDocumentActions(resolved);
@@ -5085,7 +5094,7 @@ var IndexedStorage = class _IndexedStorage {
         );
       }
       const object = { seq, fence, token, writes: resolved };
-      const body = encode12(object);
+      const body = encode11(object);
       await this.putCommitObject(key, seq, body, token);
       objectWritten = true;
       await this.transact(plan.items, token);
@@ -5273,7 +5282,7 @@ var IndexedStorage = class _IndexedStorage {
         pk: { S: this.pk },
         sk: { S: `R#${pad(id)}` },
         t: { S: "document" },
-        v: { S: encode12(record) },
+        v: { S: encode11(record) },
         l1: { S: `D#${digest(scopeKey(record.scope))}#${pad(id)}` },
         l2: { S: `DA#${digest(recordAddressKey(record))}#${pad(id)}` }
       };
@@ -5346,7 +5355,7 @@ var IndexedStorage = class _IndexedStorage {
     const item = { pk: { S: this.pk }, sk: { S: `R#${pad(id)}` }, t: { S: write.type } };
     switch (write.type) {
       case "conversation": {
-        item.v = { S: encode12(write.value) };
+        item.v = { S: encode11(write.value) };
         item.l1 = { S: `C#${pad(id)}` };
         const owner = write.value.owner;
         if (owner !== void 0) {
@@ -5362,7 +5371,7 @@ var IndexedStorage = class _IndexedStorage {
         break;
       case "task":
         item.cv = { N: String(write.value.conversationId) };
-        item.k = { S: encode12(write.value.kind) };
+        item.k = { S: encode11(write.value.kind) };
         item.ab = { N: write.value.abortRequested ? "1" : "0" };
         item.bg = { N: write.value.background ? "1" : "0" };
         item.l1 = { S: `T#${pad(id)}` };
@@ -5374,7 +5383,7 @@ var IndexedStorage = class _IndexedStorage {
         item.l2 = { S: `SS#${write.value.status}#${pad(id)}` };
         if (write.value.requestId !== void 0) {
           item.l3 = {
-            S: `SR#${pad(write.value.conversationId)}#${digest(encode12(write.value.requestId))}#${pad(id)}`
+            S: `SR#${pad(write.value.conversationId)}#${digest(encode11(write.value.requestId))}#${pad(id)}`
           };
         }
         break;
@@ -5606,7 +5615,7 @@ var IndexedStorage = class _IndexedStorage {
   async scanTasks(query, limit, cursor, _context) {
     this.assertOpen();
     const [index, prefix] = query.status === void 0 ? ["l1", "T#"] : ["l2", `TS#${query.status}#`];
-    const kind = query.kind === void 0 ? void 0 : encode12(query.kind);
+    const kind = query.kind === void 0 ? void 0 : encode11(query.kind);
     const items = await this.scanIndex(
       index,
       prefix,
@@ -5634,7 +5643,7 @@ var IndexedStorage = class _IndexedStorage {
   }
   async submissionByRequest(conversationId, requestId, _context) {
     this.assertOpen();
-    const prefix = `SR#${pad(conversationId)}#${digest(encode12(requestId))}#`;
+    const prefix = `SR#${pad(conversationId)}#${digest(encode11(requestId))}#`;
     for await (const items of this.pages("l3", prefix, `${prefix}~`, false)) {
       for (const item of items) {
         const value = await this.resolve(item);
@@ -5751,7 +5760,7 @@ var IndexedStorage = class _IndexedStorage {
       }
     };
     const value = applyImmutableBatches(base.value, batches());
-    return { record, version: base.version, value: parse(encode12(value)), deltasSinceBase: deltas.length };
+    return { record, version: base.version, value: parse(encode11(value)), deltasSinceBase: deltas.length };
   }
   keyOf(item) {
     return commitKey(this.storageId, number(item, "c"), number(item, "f"));
@@ -5759,7 +5768,7 @@ var IndexedStorage = class _IndexedStorage {
   async resolve(item) {
     const object = await this.fetchCommit(this.keyOf(item), true);
     const write = object.writes[number(item, "p")];
-    return parse(encode12(write.value));
+    return parse(encode11(write.value));
   }
   /**
    * Fetch one immutable commit object, cached for the life of this owner. Objects never change, so the cache
@@ -5895,7 +5904,7 @@ var PiSubmissionInspector = class {
 };
 
 // conversation/src/turn/executor.ts
-import { BACKGROUND_CONTEXT as BACKGROUND_CONTEXT4 } from "@earendil-works/chord/context";
+import { BACKGROUND_CONTEXT as BACKGROUND_CONTEXT8 } from "@earendil-works/chord/context";
 import {
   watchEvents
 } from "@earendil-works/pi-durable";
@@ -5950,14 +5959,17 @@ var attributedWriteEntryDraft = (draft) => ({
     body: draft.body
   }
 });
-async function writeAttributedMessage(session, draft, context = BACKGROUND_CONTEXT3) {
-  return session.commit(async (tx) => {
+async function writeAttributedMessages(session, drafts, context = BACKGROUND_CONTEXT3) {
+  if (drafts.length === 0) return;
+  await session.commit(async (tx) => {
     const log = await tx.doc(ChannelLogDoc, ROOT_CONVERSATION_ID2);
-    const existing = log.lines.find((line) => line.messageId === draft.messageId);
-    if (existing) return existing.entryId;
-    const entry = await tx.appendEntry(ROOT_CONVERSATION_ID2, attributedWriteEntryDraft(draft));
-    log.lines.push(draftLine(draft, entry.id));
-    return entry.id;
+    const recordedMessageIds = new Set(log.lines.map((line) => line.messageId));
+    for (const draft of drafts) {
+      if (recordedMessageIds.has(draft.messageId)) continue;
+      const entry = await tx.appendEntry(ROOT_CONVERSATION_ID2, attributedWriteEntryDraft(draft));
+      log.lines.push(draftLine(draft, entry.id));
+      recordedMessageIds.add(draft.messageId);
+    }
   }, context);
 }
 async function recordInputLine(session, draft, requestId, context = BACKGROUND_CONTEXT3) {
@@ -5969,11 +5981,6 @@ async function recordInputLine(session, draft, requestId, context = BACKGROUND_C
     log.lines.push(draftLine({ ...draft, body: "" }, submission.entry));
     return "added";
   }, context);
-}
-async function readLog(storage, context = BACKGROUND_CONTEXT3) {
-  const session = createSession(storage);
-  const value = await session.snapshot(ChannelLogDoc, ROOT_CONVERSATION_ID2, context);
-  return value === void 0 ? [] : value.lines.map((line) => ({ ...line }));
 }
 async function readEntryBody(storage, entryId, context = BACKGROUND_CONTEXT3) {
   const found = await storage.entry(entryId, context);
@@ -7131,20 +7138,534 @@ async function evaluateModelToolRequest(deps, toolName, arguments_) {
   return { allowed: true };
 }
 var UNGATED_TOOL_NAMES = /* @__PURE__ */ new Set([TASK_TOOL_NAME, BOARD_TOOL_NAME]);
-function toolGateExtension(deps) {
+function toolGateExtension(deps, operatorPolicy) {
   return defineExtension5({
     name: "chatticus-tool-gate",
     hooks: [
       hook(ToolTask, {
         beforeTool: async (call) => {
           if (UNGATED_TOOL_NAMES.has(call.name)) return void 0;
-          const verdict = await evaluateModelToolRequest(deps, call.name, stringArguments(call.arguments));
-          return verdict.allowed ? void 0 : { block: verdict.reason };
+          const toolArguments = stringArguments(call.arguments);
+          const authorityVerdict = await evaluateModelToolRequest(deps, call.name, toolArguments);
+          if (!authorityVerdict.allowed) return { block: authorityVerdict.reason };
+          const operatorVerdict = await operatorPolicy.decide(call.name, toolArguments);
+          return operatorVerdict.allowed ? void 0 : { block: operatorVerdict.reason };
         }
       })
     ]
   });
 }
+
+// conversation/src/policy/dogwood/operator-facts.ts
+var NO_MEMBERSHIP_ROLE = "none";
+function operatorFactsResolver(memberships, turn) {
+  return async () => {
+    const membership = turn.promptAuthorId === null ? null : await memberships.getMembership(turn.tenantId, turn.promptAuthorId);
+    return {
+      actingUser: turn.promptAuthorId ?? "",
+      organization: turn.tenantId,
+      role: membership?.role ?? NO_MEMBERSHIP_ROLE,
+      bot: turn.botId,
+      channel: turn.channelId,
+      turn: turn.turnId
+    };
+  };
+}
+
+// conversation/src/policy/dogwood/dogwood-module.ts
+import { createRequire } from "node:module";
+var loadedModule = null;
+var moduleTrapped = false;
+function loadDogwoodModule() {
+  if (moduleTrapped) throw new Error("The Dogwood module trapped earlier in this process and is no longer usable.");
+  loadedModule ??= createRequire(import.meta.url)("@aws/dogwood-wasm");
+  return loadedModule;
+}
+function markDogwoodModuleTrapped() {
+  moduleTrapped = true;
+}
+var isDogwoodTrap = (error) => typeof WebAssembly !== "undefined" && error instanceof WebAssembly.RuntimeError;
+
+// conversation/src/policy/dogwood/operator-policy.ts
+var PLATFORM_OPERATOR_POLICY_SOURCE = `
+@id("allow_unless_forbidden")
+permit(principal, action, resource);
+
+@id("members_cannot_purchase")
+forbid(principal, action == Tactus::Action::"tool.purchase", resource)
+when { context.operator.role != "owner" };
+
+@id("cap_sends_per_hour")
+forbid(principal, action == Tactus::Action::"tool.send", resource)
+when temporal {
+    (count for (t: Timepoint). where (
+        formerly within 1h (Tactus::Action::"tool.send"::request{ input.recipient: * } && tp(t))
+    )) > 10
+};
+
+@id("cap_purchases_per_hour")
+forbid(principal, action == Tactus::Action::"tool.purchase", resource)
+when temporal {
+    (count for (t: Timepoint). where (
+        formerly within 1h (Tactus::Action::"tool.purchase"::request{ input.item: * } && tp(t))
+    )) > 3
+};
+
+@id("cap_browses_per_hour")
+forbid(principal, action == Tactus::Action::"tool.browse", resource)
+when temporal {
+    (count for (t: Timepoint). where (
+        formerly within 1h (Tactus::Action::"tool.browse"::request{ input.url: * } && tp(t))
+    )) > 60
+};
+`;
+function ruleIdentifiersOf(policySource) {
+  return [...policySource.matchAll(/@id\("([^"]+)"\)/g)].map((match) => match[1]);
+}
+
+// conversation/src/policy/dogwood/policy-history-store.ts
+import { PutItemCommand as PutItemCommand5, QueryCommand as QueryCommand7 } from "@aws-sdk/client-dynamodb";
+var POLICY_HISTORY_WINDOW_SECONDS = 24 * 60 * 60;
+var partitionKeyOf = (scope) => `${scope.tenantId}#policy-history#${scope.botId}#${scope.channelId}`;
+var sortKeyOf = (event) => `EV#${String(event.occurredAtMilliseconds).padStart(15, "0")}#${event.eventId}`;
+var sortKeyFloorOf = (milliseconds) => `EV#${String(Math.max(0, milliseconds)).padStart(15, "0")}`;
+var DynamoPolicyHistoryStore = class {
+  client;
+  tableName;
+  constructor(client, tableName) {
+    this.client = client;
+    this.tableName = tableName;
+  }
+  async readSince(scope, sinceMilliseconds) {
+    const events = [];
+    let exclusiveStartKey;
+    do {
+      const response = await this.client.send(
+        new QueryCommand7({
+          TableName: this.tableName,
+          KeyConditionExpression: "pk = :pk AND sk >= :floor",
+          ExpressionAttributeValues: { ":pk": { S: partitionKeyOf(scope) }, ":floor": { S: sortKeyFloorOf(sinceMilliseconds) } },
+          ConsistentRead: true,
+          ExclusiveStartKey: exclusiveStartKey
+        })
+      );
+      for (const item of response.Items ?? []) {
+        events.push({
+          eventId: item["event_id"]?.S ?? "",
+          actionName: item["action_name"]?.S ?? "",
+          input: JSON.parse(item["input_json"]?.S ?? "{}"),
+          occurredAtMilliseconds: Number(item["occurred_at_milliseconds"]?.N ?? "0")
+        });
+      }
+      exclusiveStartKey = response.LastEvaluatedKey;
+    } while (exclusiveStartKey !== void 0);
+    return events;
+  }
+  async append(scope, event) {
+    await this.client.send(
+      new PutItemCommand5({
+        TableName: this.tableName,
+        Item: {
+          pk: { S: partitionKeyOf(scope) },
+          sk: { S: sortKeyOf(event) },
+          event_id: { S: event.eventId },
+          action_name: { S: event.actionName },
+          input_json: { S: JSON.stringify(event.input) },
+          occurred_at_milliseconds: { N: String(event.occurredAtMilliseconds) },
+          expires_at: { N: String(Math.floor(event.occurredAtMilliseconds / 1e3) + 2 * POLICY_HISTORY_WINDOW_SECONDS) }
+        }
+      })
+    );
+  }
+};
+
+// conversation/src/policy/dogwood/tool-action-schema.ts
+var DOGWOOD_TOOL_INPUT_FIELDS = {
+  read_workspace: [{ name: "path", required: true }],
+  write_workspace: [{ name: "path", required: true }],
+  edit_workspace: [{ name: "path", required: true }],
+  run_terminal: [
+    { name: "command", required: true },
+    { name: "cwd", required: false }
+  ],
+  browse: [{ name: "url", required: true }],
+  request_computer_capability: [
+    { name: "capability", required: true },
+    { name: "url", required: false }
+  ],
+  send: [{ name: "recipient", required: true }],
+  purchase: [
+    { name: "item", required: true },
+    { name: "origin", required: false }
+  ]
+};
+var MAXIMUM_LOGGED_ARGUMENT_CHARACTERS = 1e3;
+var operatorContextOf = (facts) => ({
+  acting_user: facts.actingUser,
+  organization: facts.organization,
+  role: facts.role,
+  bot: facts.bot,
+  channel: facts.channel,
+  turn: facts.turn
+});
+var POLICY_NAMESPACE = "Tactus";
+var actionIdentifierOfTool = (toolName) => `${POLICY_NAMESPACE}::Action::tool.${toolName}`;
+function buildToolActionSchema() {
+  const actions = Object.entries(DOGWOOD_TOOL_INPUT_FIELDS).map(([toolName, fields]) => {
+    const inputFields = fields.map((field) => `${field.name}${field.required ? "" : "?"}: String`).join(", ");
+    return `  action "tool.${toolName}" appliesTo { principal: [Agent], resource: [Procedure], context: { input: { ${inputFields} }, operator: { acting_user: String, organization: String, role: String, bot: String, channel: String, turn: String } } };`;
+  });
+  return `namespace ${POLICY_NAMESPACE} {
+  entity Agent;
+  entity Procedure;
+${actions.join("\n")}
+}`;
+}
+function loggedInputOfCall(toolName, toolArguments) {
+  const fields = DOGWOOD_TOOL_INPUT_FIELDS[toolName];
+  if (fields === void 0) return null;
+  const input = {};
+  for (const field of fields) {
+    const value = toolArguments[field.name];
+    if (value !== void 0) input[field.name] = value.slice(0, MAXIMUM_LOGGED_ARGUMENT_CHARACTERS);
+  }
+  return input;
+}
+
+// conversation/src/observability/embedded-metric.ts
+var CLOUDWATCH_NAMESPACE_PREFIX = "Chatticus";
+function metricNamespaceOfCurrentEnvironment() {
+  return `${CLOUDWATCH_NAMESPACE_PREFIX}/${process.env.CHATTICUS_ENVIRONMENT || "local"}`;
+}
+function writeEmbeddedMetric(request) {
+  const dimensions = request.dimensions ?? {};
+  try {
+    console.log(
+      JSON.stringify({
+        _aws: {
+          Timestamp: Date.now(),
+          CloudWatchMetrics: [
+            {
+              Namespace: metricNamespaceOfCurrentEnvironment(),
+              Dimensions: [Object.keys(dimensions)],
+              Metrics: [{ Name: request.metricName, Unit: request.metricUnit }]
+            }
+          ]
+        },
+        ...dimensions,
+        ...request.properties ?? {},
+        [request.metricName]: request.metricValue
+      })
+    );
+  } catch {
+    return;
+  }
+}
+
+// conversation/src/turn/tool-event-fields.ts
+var COMMAND_ARGUMENT_LIMIT = 1e3;
+var WRITE_PREVIEW_LIMIT = 200;
+var EDIT_TEXT_LIMIT = 300;
+var LOCATION_ARGUMENT_LIMIT = 500;
+var GENERIC_ARGUMENT_LIMIT = 300;
+var GENERIC_ARGUMENT_COUNT_LIMIT = 10;
+var ARGUMENT_NAME_LIMIT = 64;
+var OUTPUT_LIMIT = 3e3;
+var OUTPUT_KEPT_EACH_END = 1500;
+var SUMMARY_QUOTE_LIMIT = 80;
+var MINIMUM_SECRET_LENGTH = 8;
+var NAMED_SECRET_VARIABLES = [
+  "CHATTICUS_MODEL_GATEWAY_TOKEN",
+  "AWS_SECRET_ACCESS_KEY",
+  "AWS_SESSION_TOKEN"
+];
+var SECRET_NAME_PATTERN = /KEY|TOKEN|SECRET/i;
+var REDACTED = "[redacted]";
+function secretValuesOf(environment) {
+  const values = /* @__PURE__ */ new Set();
+  for (const [name, value] of Object.entries(environment)) {
+    if (value === void 0 || value.length < MINIMUM_SECRET_LENGTH) continue;
+    if (NAMED_SECRET_VARIABLES.includes(name) || SECRET_NAME_PATTERN.test(name)) values.add(value);
+  }
+  return [...values].sort((left, right) => right.length - left.length);
+}
+function redactSecrets(text3, environment = process.env) {
+  let result = text3;
+  for (const secret of secretValuesOf(environment)) result = result.split(secret).join(REDACTED);
+  return result;
+}
+var cut = (text3, limit) => text3.length > limit ? { text: text3.slice(0, limit), cut: true } : { text: text3, cut: false };
+var oneLine = (text3) => text3.replace(/\s+/g, " ").trim();
+var stringOf = (value) => typeof value === "string" ? value : value === void 0 || value === null ? "" : JSON.stringify(value);
+function toolCallFields(tool, callId, rawArguments, environment = process.env) {
+  const text3 = (name) => redactSecrets(stringOf(rawArguments[name]), environment);
+  let truncated = false;
+  const take = (value, limit) => {
+    const piece = cut(value, limit);
+    truncated ||= piece.cut;
+    return piece.text;
+  };
+  const finish = (summary, toolArguments, writtenBytes = null) => ({
+    tool,
+    callId,
+    summary,
+    toolArguments,
+    argumentsTruncated: truncated,
+    writtenBytes
+  });
+  switch (tool) {
+    case "run_terminal": {
+      const command = take(text3("command"), COMMAND_ARGUMENT_LIMIT);
+      return finish(`Running: ${oneLine(command).slice(0, SUMMARY_QUOTE_LIMIT)}`, { command });
+    }
+    case "read_workspace": {
+      const path = take(text3("path"), LOCATION_ARGUMENT_LIMIT);
+      return finish(`Reading ${path}`, { path });
+    }
+    case "write_workspace": {
+      const path = take(text3("path"), LOCATION_ARGUMENT_LIMIT);
+      const content = stringOf(rawArguments["content"]);
+      const bytes = Buffer.byteLength(content);
+      const preview = take(redactSecrets(content, environment), WRITE_PREVIEW_LIMIT);
+      return finish(`Writing ${path} (${bytes} bytes)`, { path, bytes, preview }, bytes);
+    }
+    case "edit_workspace": {
+      const path = take(text3("path"), LOCATION_ARGUMENT_LIMIT);
+      const oldText = take(text3("old_text"), EDIT_TEXT_LIMIT);
+      const newText = take(text3("new_text"), EDIT_TEXT_LIMIT);
+      return finish(`Editing ${path}`, { path, old_text: oldText, new_text: newText });
+    }
+    case "browse": {
+      const url = take(text3("url"), LOCATION_ARGUMENT_LIMIT);
+      return finish(`Browsing ${url}`, { url });
+    }
+    default: {
+      const toolArguments = {};
+      let kept = 0;
+      for (const [name, value] of Object.entries(rawArguments)) {
+        const primitive = typeof value === "string" || typeof value === "number" || typeof value === "boolean";
+        if (!primitive || kept >= GENERIC_ARGUMENT_COUNT_LIMIT) {
+          truncated = true;
+          continue;
+        }
+        kept += 1;
+        const key = take(name, ARGUMENT_NAME_LIMIT);
+        toolArguments[key] = typeof value === "string" ? take(redactSecrets(value, environment), GENERIC_ARGUMENT_LIMIT) : value;
+      }
+      return finish(`Calling ${tool}`, toolArguments);
+    }
+  }
+}
+var EXIT_PREFIX = /^run_terminal:exit=(-?\d+)/;
+var EXIT_ERROR = /Command exited with code (-?\d+)/;
+var REPLACED_BLOCKS = /replaced (\d+) block/i;
+function boundedEventOutput(text3) {
+  if (text3.length <= OUTPUT_LIMIT) return { output: text3, truncated: false };
+  const omitted = text3.length - 2 * OUTPUT_KEPT_EACH_END;
+  return {
+    output: `${text3.slice(0, OUTPUT_KEPT_EACH_END)}
+...[${omitted} characters omitted]...
+${text3.slice(text3.length - OUTPUT_KEPT_EACH_END)}`,
+    truncated: true
+  };
+}
+function toolResultFields(tool, callId, resultText, isError, writtenBytes, durationMs, environment = process.env) {
+  const text3 = redactSecrets(resultText, environment);
+  const bounded = boundedEventOutput(text3);
+  const base = { tool, callId, output: bounded.output, outputTruncated: bounded.truncated, durationMs };
+  const failure = () => ({
+    ...base,
+    ok: false,
+    summary: `Error: ${oneLine(text3).slice(0, SUMMARY_QUOTE_LIMIT)}`
+  });
+  if (tool === "run_terminal") {
+    const code = EXIT_PREFIX.exec(text3) ?? (isError ? EXIT_ERROR.exec(text3) : null);
+    if (code !== null) return { ...base, ok: Number(code[1]) === 0, summary: `Exit ${code[1]}` };
+    return isError ? failure() : { ...base, ok: true, summary: "Exit 0" };
+  }
+  if (isError) return failure();
+  if (tool === "edit_workspace") {
+    const blocks = REPLACED_BLOCKS.exec(text3)?.[1] ?? "1";
+    return { ...base, ok: true, summary: `Edited ${blocks} ${blocks === "1" ? "block" : "blocks"}` };
+  }
+  if (tool === "write_workspace") {
+    return { ...base, ok: true, summary: writtenBytes === null ? "Wrote file" : `Wrote ${writtenBytes} bytes` };
+  }
+  return { ...base, ok: true, summary: "Done" };
+}
+
+// conversation/src/turn/classify-errors.ts
+var OUT_OF_QUOTA_REASON = "The model provider refused the request: the account is out of credits or over its quota.";
+var MODEL_SPEND_CEILING_REASON = "The organization has reached its monthly model spend ceiling, so no more model calls are made until next month.";
+var REJECTED_KEY_REASON = "The model provider rejected the API key.";
+var ACCESS_DENIED_REASON = "The model provider denied access to the configured model.";
+var INVALID_REQUEST_REASON = "The model provider rejected the request as invalid.";
+var GENERIC_FAILURE_REASON = "The model provider failed to produce an answer.";
+var STATUS_IN_PARENTHESES = /\((\d{3})\)/;
+var STATUS_AT_START = /^(\d{3})\b/;
+var ERROR_CODE = /"code"\s*:\s*"([^"]+)"/;
+var ERROR_TYPE = /"type"\s*:\s*"([^"]+)"/;
+var ERROR_MESSAGE = /"message"\s*:\s*"((?:[^"\\]|\\.)*)"/;
+var KEY_EXPIRED_MARKER = /api key (?:has )?expired/i;
+var OUT_OF_QUOTA_MARKER = /insufficient_quota|credit_balance_exhausted|no credits remaining/i;
+var SECRET_TOKEN = /\b(?:sk|pk|rk)-[A-Za-z0-9_-]{8,}|\bBearer\s+[A-Za-z0-9._~+/-]{8,}/g;
+var PROVIDER_MESSAGE_LOG_LIMIT = 300;
+function unescapeJsonString(body) {
+  try {
+    return JSON.parse(`"${body}"`);
+  } catch {
+    return body;
+  }
+}
+function parseProviderFailure(text3) {
+  const statusText = STATUS_IN_PARENTHESES.exec(text3)?.[1] ?? STATUS_AT_START.exec(text3)?.[1];
+  const code = ERROR_CODE.exec(text3)?.[1] ?? ERROR_TYPE.exec(text3)?.[1] ?? null;
+  return { status: statusText === void 0 ? null : Number(statusText), code };
+}
+function classifyModelFailure(detail) {
+  const text3 = typeof detail === "string" ? detail : JSON.stringify(detail ?? "");
+  const { status, code } = parseProviderFailure(text3);
+  if (OUT_OF_QUOTA_MARKER.test(text3)) return OUT_OF_QUOTA_REASON;
+  if (code === "model_spend_ceiling_reached") return MODEL_SPEND_CEILING_REASON;
+  if (status === 401 || code === "invalid_api_key" || KEY_EXPIRED_MARKER.test(text3)) return REJECTED_KEY_REASON;
+  if (code === "model_access_denied" || status === 403 && code !== null) return ACCESS_DENIED_REASON;
+  if (code === "unsupported_value" || code === "invalid_request_error" || (status === 400 || status === 404) && code !== null) {
+    return INVALID_REQUEST_REASON;
+  }
+  return GENERIC_FAILURE_REASON;
+}
+function summarizeProviderFailure(detail) {
+  const text3 = typeof detail === "string" ? detail : JSON.stringify(detail ?? "");
+  const { status, code } = parseProviderFailure(text3);
+  const body = ERROR_MESSAGE.exec(text3)?.[1];
+  const readable2 = body === void 0 ? text3 : unescapeJsonString(body);
+  const message = redactSecrets(readable2).replace(SECRET_TOKEN, "[redacted]");
+  return { status, code, message: message.length > PROVIDER_MESSAGE_LOG_LIMIT ? message.slice(0, PROVIDER_MESSAGE_LOG_LIMIT) : message };
+}
+
+// conversation/src/turn/turn-outcome-metric.ts
+var MODEL_CALL_DEADLINE_REASON_PREFIX = "The model provider did not answer in time";
+var NO_PROGRESS_REASON_PREFIX = "The turn handed itself on without making progress";
+var PROVIDER_REASON_PREFIX = "The model provider";
+var OUT_OF_QUOTA_REASON_PREFIX = "The model provider refused the request";
+function failureClassOfReason(reason) {
+  if (reason === REJECTED_KEY_REASON || reason === ACCESS_DENIED_REASON) return "provider_authentication";
+  if (reason === MODEL_SPEND_CEILING_REASON) return "other";
+  if (reason.startsWith(MODEL_CALL_DEADLINE_REASON_PREFIX) || reason.startsWith(NO_PROGRESS_REASON_PREFIX)) return "deadline";
+  if (reason.startsWith(OUT_OF_QUOTA_REASON_PREFIX) || reason.startsWith(PROVIDER_REASON_PREFIX)) return "provider_other";
+  return "other";
+}
+function recordTurnCompletedMetric(turnIdentifier) {
+  writeEmbeddedMetric({ metricName: "TurnsCompleted", metricValue: 1, metricUnit: "Count", properties: { turn_id: turnIdentifier } });
+}
+function recordTurnFailedMetric(turnIdentifier, reason) {
+  writeEmbeddedMetric({
+    metricName: "TurnsFailed",
+    metricValue: 1,
+    metricUnit: "Count",
+    dimensions: { FailureClass: failureClassOfReason(reason) },
+    properties: { turn_id: turnIdentifier }
+  });
+}
+function recordOperatorPolicyUnavailableMetric() {
+  writeEmbeddedMetric({ metricName: "OperatorPolicyUnavailable", metricValue: 1, metricUnit: "Count" });
+}
+
+// conversation/src/policy/dogwood/operator-policy-decider.ts
+var POLICY_UNAVAILABLE_REASON = "Blocked by organization policy: the policy could not be evaluated, so the call was not allowed.";
+var POLICY_UNKNOWN_TOOL_REASON = "Blocked by organization policy: this tool is not covered by the policy.";
+var blockedByRuleReason = (ruleIdentifiers) => `Blocked by organization policy rule ${ruleIdentifiers.map((identifier) => `"${identifier}"`).join(", ")}.`;
+var REPLAY_FACTS = { actingUser: "", organization: "", role: "", bot: "", channel: "", turn: "" };
+var OperatorPolicyDecider = class {
+  policySource;
+  ruleIdentifiers;
+  authorizer = null;
+  lastTimestampSeconds = 0;
+  dependencies;
+  constructor(dependencies) {
+    this.dependencies = dependencies;
+    this.policySource = dependencies.policySource ?? PLATFORM_OPERATOR_POLICY_SOURCE;
+    this.ruleIdentifiers = ruleIdentifiersOf(this.policySource);
+  }
+  /**
+   * Decide one tool call and record it in the conversation's history.
+   *
+   * @param toolName The tool the model called.
+   * @param toolArguments The call's arguments, all strings.
+   * @returns Allowed, or denied with the reason and the ids of the rules that decided.
+   */
+  async decide(toolName, toolArguments) {
+    const input = loggedInputOfCall(toolName, toolArguments);
+    if (input === null) return { allowed: false, reason: POLICY_UNKNOWN_TOOL_REASON, ruleIdentifiers: [] };
+    try {
+      const authorizer = await this.liveAuthorizer();
+      const facts = await this.dependencies.resolveFacts();
+      const occurredAt = this.dependencies.now();
+      const timestampSeconds = Math.max(Math.floor(occurredAt.getTime() / 1e3), this.lastTimestampSeconds);
+      this.lastTimestampSeconds = timestampSeconds;
+      const decision = authorizer.isAuthorized(this.eventOf(toolName, input, timestampSeconds, facts));
+      await this.dependencies.store.append(this.dependencies.scope, {
+        eventId: this.dependencies.newEventIdentifier(),
+        actionName: toolName,
+        input,
+        occurredAtMilliseconds: Math.max(occurredAt.getTime(), timestampSeconds * 1e3)
+      });
+      if (decision === void 0 || !decision.allowed) {
+        const ruleIdentifiers = (decision?.determining_rules ?? []).flatMap((index) => this.ruleIdentifiers[index] ?? []);
+        return { allowed: false, reason: ruleIdentifiers.length === 0 ? POLICY_UNAVAILABLE_REASON : blockedByRuleReason(ruleIdentifiers), ruleIdentifiers };
+      }
+      return { allowed: true };
+    } catch (error) {
+      if (isDogwoodTrap(error)) markDogwoodModuleTrapped();
+      console.error(JSON.stringify({ event: "operator_policy_error", turn_id: this.dependencies.turnId, error: String(error) }));
+      recordOperatorPolicyUnavailableMetric();
+      return { allowed: false, reason: POLICY_UNAVAILABLE_REASON, ruleIdentifiers: [] };
+    }
+  }
+  /** Release the authorizer's memory. The decider rebuilds it if it is asked again. */
+  async dispose() {
+    const authorizer = this.authorizer;
+    this.authorizer = null;
+    if (authorizer !== null) (await authorizer.catch(() => null))?.free();
+  }
+  liveAuthorizer() {
+    this.authorizer ??= this.buildAuthorizerFromHistory().catch((error) => {
+      this.authorizer = null;
+      throw error;
+    });
+    return this.authorizer;
+  }
+  async buildAuthorizerFromHistory() {
+    const { DogwoodAuthorizer } = loadDogwoodModule();
+    const authorizer = new DogwoodAuthorizer(this.policySource, buildToolActionSchema());
+    try {
+      const windowStart = this.dependencies.now().getTime() - POLICY_HISTORY_WINDOW_SECONDS * 1e3;
+      for (const recorded of await this.dependencies.store.readSince(this.dependencies.scope, windowStart)) {
+        const timestampSeconds = Math.max(Math.floor(recorded.occurredAtMilliseconds / 1e3), this.lastTimestampSeconds);
+        this.lastTimestampSeconds = timestampSeconds;
+        authorizer.isAuthorized(this.eventOf(recorded.actionName, recorded.input, timestampSeconds, null));
+      }
+    } catch (error) {
+      authorizer.free();
+      throw error;
+    }
+    return authorizer;
+  }
+  eventOf(toolName, input, timestampSeconds, facts) {
+    const principal = { type: `${POLICY_NAMESPACE}::Agent`, id: this.dependencies.scope.botId };
+    const resource = { type: `${POLICY_NAMESPACE}::Procedure`, id: this.dependencies.turnId };
+    return {
+      action: actionIdentifierOfTool(toolName),
+      kind: "request",
+      timestamp: timestampSeconds,
+      principal,
+      resource,
+      logged: { input: { ...input } },
+      context: { input: { ...input }, operator: operatorContextOf(facts ?? REPLAY_FACTS) },
+      entities: [principal, resource]
+    };
+  }
+};
 
 // conversation/src/domain/channels.ts
 import { createHash as createHash2 } from "node:crypto";
@@ -7175,8 +7696,8 @@ async function createChannel(tenantId, userId, botIds, options, deps) {
       throw new InvalidChannelIdentityError("A direct channel requires exactly one bot and no name.");
     }
   } else if (kind === "named") {
-    if (uniqueBotIds.length < 2 || !normalizedName) {
-      throw new InvalidChannelIdentityError("A named channel requires a name and at least two bots.");
+    if (!normalizedName) {
+      throw new InvalidChannelIdentityError("A named channel requires a name.");
     }
   } else {
     throw new InvalidChannelIdentityError(`Unknown channel kind ${pythonRepr(String(kind))}.`);
@@ -7258,12 +7779,12 @@ async function requireChannelTenant(channelId, tenantId, deps) {
 import {
   ConditionalCheckFailedException as ConditionalCheckFailedException4,
   GetItemCommand as GetItemCommand7,
-  PutItemCommand as PutItemCommand5,
-  QueryCommand as QueryCommand7
+  PutItemCommand as PutItemCommand6,
+  QueryCommand as QueryCommand8
 } from "@aws-sdk/client-dynamodb";
 
 // conversation/src/store/codecs/approval.ts
-function encode13(value) {
+function encode12(value) {
   const key = approvalKey(value.tenantId, value.approvalId);
   const item = {
     pk: { S: key.pk },
@@ -7283,7 +7804,7 @@ function encode13(value) {
   }
   return item;
 }
-function decode12(item) {
+function decode11(item) {
   const kind = requireString2(item, "kind", "approval");
   if (kind !== "proposal" && kind !== "approval") {
     throw new Error("malformed approval item: kind");
@@ -7301,7 +7822,7 @@ function decode12(item) {
 }
 
 // conversation/src/store/codecs/connection.ts
-function encode14(value) {
+function encode13(value) {
   const proposal = value.proposal;
   const key = connectionKey(proposal.grantingTenantId, proposal.proposalId);
   const item = {
@@ -7328,7 +7849,7 @@ function encode14(value) {
   }
   return item;
 }
-function decode13(item) {
+function decode12(item) {
   const proposal = {
     proposalId: requireString2(item, "proposal_id", "connection"),
     grantingTenantId: requireString2(item, "granting_tenant_id", "connection"),
@@ -7358,7 +7879,7 @@ function decode13(item) {
 }
 
 // conversation/src/store/codecs/rule.ts
-function encode15(value) {
+function encode14(value) {
   const key = ruleKey(value.tenantId, value.ruleId);
   const item = {
     pk: { S: key.pk },
@@ -7376,7 +7897,7 @@ function encode15(value) {
   }
   return item;
 }
-function decode14(item) {
+function decode13(item) {
   return {
     ruleId: requireString2(item, "rule_id", "rule"),
     tenantId: requireString2(item, "tenant_id", "rule"),
@@ -7484,32 +8005,32 @@ var DynamoPolicyStore = class {
     this.tableName = tableName;
   }
   async createApproval(approval) {
-    await this.create(encode13(approval), `approval ${JSON.stringify(approval.approvalId)}`);
+    await this.create(encode12(approval), `approval ${JSON.stringify(approval.approvalId)}`);
   }
   async getApproval(tenantId, approvalId) {
     const item = await this.get(approvalKey(tenantId, approvalId));
-    return item === null ? null : decode12(item);
+    return item === null ? null : decode11(item);
   }
   async createRule(rule) {
-    await this.create(encode15(rule), `rule ${JSON.stringify(rule.ruleId)}`);
+    await this.create(encode14(rule), `rule ${JSON.stringify(rule.ruleId)}`);
   }
   async listRules(tenantId) {
     const items = await this.list(`${tenantId}#rules`, "RULE#");
-    return items.map(decode14);
+    return items.map(decode13);
   }
   async createConnectionRecord(record) {
-    await this.create(encode14(record), `connection ${JSON.stringify(record.proposal.proposalId)}`);
+    await this.create(encode13(record), `connection ${JSON.stringify(record.proposal.proposalId)}`);
   }
   async replaceConnectionRecord(record) {
-    await this.replace(encode14(record), `connection ${JSON.stringify(record.proposal.proposalId)}`);
+    await this.replace(encode13(record), `connection ${JSON.stringify(record.proposal.proposalId)}`);
   }
   async getConnectionRecord(grantingTenantId, proposalId) {
     const item = await this.get(connectionKey(grantingTenantId, proposalId));
-    return item === null ? null : decode13(item);
+    return item === null ? null : decode12(item);
   }
   async listConnectionRecords(grantingTenantId) {
     const items = await this.list(`${grantingTenantId}#connections`, "CONN#");
-    return items.map(decode13);
+    return items.map(decode12);
   }
   async putMemberCeiling(tenantId, memberUserId, actionType, ceiling) {
     await this.put(encodeMemberCeiling(tenantId, memberUserId, actionType, ceiling));
@@ -7535,7 +8056,7 @@ var DynamoPolicyStore = class {
   async create(item, description) {
     try {
       await this.client.send(
-        new PutItemCommand5({
+        new PutItemCommand6({
           TableName: this.tableName,
           Item: item,
           ConditionExpression: "attribute_not_exists(pk)"
@@ -7551,7 +8072,7 @@ var DynamoPolicyStore = class {
   async replace(item, description) {
     try {
       await this.client.send(
-        new PutItemCommand5({
+        new PutItemCommand6({
           TableName: this.tableName,
           Item: item,
           ConditionExpression: "attribute_exists(pk)"
@@ -7565,7 +8086,7 @@ var DynamoPolicyStore = class {
     }
   }
   async put(item) {
-    await this.client.send(new PutItemCommand5({ TableName: this.tableName, Item: item }));
+    await this.client.send(new PutItemCommand6({ TableName: this.tableName, Item: item }));
   }
   async get(key) {
     const response = await this.client.send(
@@ -7582,7 +8103,7 @@ var DynamoPolicyStore = class {
     let exclusiveStartKey;
     do {
       const response = await this.client.send(
-        new QueryCommand7({
+        new QueryCommand8({
           TableName: this.tableName,
           KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
           ExpressionAttributeValues: { ":pk": { S: partitionKey }, ":prefix": { S: sortKeyPrefix } },
@@ -8170,186 +8691,6 @@ async function openOwnerSession(storageId, dependencies) {
   };
 }
 
-// conversation/src/turn/tool-event-fields.ts
-var COMMAND_ARGUMENT_LIMIT = 1e3;
-var WRITE_PREVIEW_LIMIT = 200;
-var EDIT_TEXT_LIMIT = 300;
-var LOCATION_ARGUMENT_LIMIT = 500;
-var GENERIC_ARGUMENT_LIMIT = 300;
-var GENERIC_ARGUMENT_COUNT_LIMIT = 10;
-var ARGUMENT_NAME_LIMIT = 64;
-var OUTPUT_LIMIT = 3e3;
-var OUTPUT_KEPT_EACH_END = 1500;
-var SUMMARY_QUOTE_LIMIT = 80;
-var MINIMUM_SECRET_LENGTH = 8;
-var NAMED_SECRET_VARIABLES = [
-  "CHATTICUS_MODEL_GATEWAY_TOKEN",
-  "AWS_SECRET_ACCESS_KEY",
-  "AWS_SESSION_TOKEN"
-];
-var SECRET_NAME_PATTERN = /KEY|TOKEN|SECRET/i;
-var REDACTED = "[redacted]";
-function secretValuesOf(environment) {
-  const values = /* @__PURE__ */ new Set();
-  for (const [name, value] of Object.entries(environment)) {
-    if (value === void 0 || value.length < MINIMUM_SECRET_LENGTH) continue;
-    if (NAMED_SECRET_VARIABLES.includes(name) || SECRET_NAME_PATTERN.test(name)) values.add(value);
-  }
-  return [...values].sort((left, right) => right.length - left.length);
-}
-function redactSecrets(text3, environment = process.env) {
-  let result = text3;
-  for (const secret of secretValuesOf(environment)) result = result.split(secret).join(REDACTED);
-  return result;
-}
-var cut = (text3, limit) => text3.length > limit ? { text: text3.slice(0, limit), cut: true } : { text: text3, cut: false };
-var oneLine = (text3) => text3.replace(/\s+/g, " ").trim();
-var stringOf = (value) => typeof value === "string" ? value : value === void 0 || value === null ? "" : JSON.stringify(value);
-function toolCallFields(tool, callId, rawArguments, environment = process.env) {
-  const text3 = (name) => redactSecrets(stringOf(rawArguments[name]), environment);
-  let truncated = false;
-  const take = (value, limit) => {
-    const piece = cut(value, limit);
-    truncated ||= piece.cut;
-    return piece.text;
-  };
-  const finish = (summary, toolArguments, writtenBytes = null) => ({
-    tool,
-    callId,
-    summary,
-    toolArguments,
-    argumentsTruncated: truncated,
-    writtenBytes
-  });
-  switch (tool) {
-    case "run_terminal": {
-      const command = take(text3("command"), COMMAND_ARGUMENT_LIMIT);
-      return finish(`Running: ${oneLine(command).slice(0, SUMMARY_QUOTE_LIMIT)}`, { command });
-    }
-    case "read_workspace": {
-      const path = take(text3("path"), LOCATION_ARGUMENT_LIMIT);
-      return finish(`Reading ${path}`, { path });
-    }
-    case "write_workspace": {
-      const path = take(text3("path"), LOCATION_ARGUMENT_LIMIT);
-      const content = stringOf(rawArguments["content"]);
-      const bytes = Buffer.byteLength(content);
-      const preview = take(redactSecrets(content, environment), WRITE_PREVIEW_LIMIT);
-      return finish(`Writing ${path} (${bytes} bytes)`, { path, bytes, preview }, bytes);
-    }
-    case "edit_workspace": {
-      const path = take(text3("path"), LOCATION_ARGUMENT_LIMIT);
-      const oldText = take(text3("old_text"), EDIT_TEXT_LIMIT);
-      const newText = take(text3("new_text"), EDIT_TEXT_LIMIT);
-      return finish(`Editing ${path}`, { path, old_text: oldText, new_text: newText });
-    }
-    case "browse": {
-      const url = take(text3("url"), LOCATION_ARGUMENT_LIMIT);
-      return finish(`Browsing ${url}`, { url });
-    }
-    default: {
-      const toolArguments = {};
-      let kept = 0;
-      for (const [name, value] of Object.entries(rawArguments)) {
-        const primitive = typeof value === "string" || typeof value === "number" || typeof value === "boolean";
-        if (!primitive || kept >= GENERIC_ARGUMENT_COUNT_LIMIT) {
-          truncated = true;
-          continue;
-        }
-        kept += 1;
-        const key = take(name, ARGUMENT_NAME_LIMIT);
-        toolArguments[key] = typeof value === "string" ? take(redactSecrets(value, environment), GENERIC_ARGUMENT_LIMIT) : value;
-      }
-      return finish(`Calling ${tool}`, toolArguments);
-    }
-  }
-}
-var EXIT_PREFIX = /^run_terminal:exit=(-?\d+)/;
-var EXIT_ERROR = /Command exited with code (-?\d+)/;
-var REPLACED_BLOCKS = /replaced (\d+) block/i;
-function boundedEventOutput(text3) {
-  if (text3.length <= OUTPUT_LIMIT) return { output: text3, truncated: false };
-  const omitted = text3.length - 2 * OUTPUT_KEPT_EACH_END;
-  return {
-    output: `${text3.slice(0, OUTPUT_KEPT_EACH_END)}
-...[${omitted} characters omitted]...
-${text3.slice(text3.length - OUTPUT_KEPT_EACH_END)}`,
-    truncated: true
-  };
-}
-function toolResultFields(tool, callId, resultText, isError, writtenBytes, durationMs, environment = process.env) {
-  const text3 = redactSecrets(resultText, environment);
-  const bounded = boundedEventOutput(text3);
-  const base = { tool, callId, output: bounded.output, outputTruncated: bounded.truncated, durationMs };
-  const failure = () => ({
-    ...base,
-    ok: false,
-    summary: `Error: ${oneLine(text3).slice(0, SUMMARY_QUOTE_LIMIT)}`
-  });
-  if (tool === "run_terminal") {
-    const code = EXIT_PREFIX.exec(text3) ?? (isError ? EXIT_ERROR.exec(text3) : null);
-    if (code !== null) return { ...base, ok: Number(code[1]) === 0, summary: `Exit ${code[1]}` };
-    return isError ? failure() : { ...base, ok: true, summary: "Exit 0" };
-  }
-  if (isError) return failure();
-  if (tool === "edit_workspace") {
-    const blocks = REPLACED_BLOCKS.exec(text3)?.[1] ?? "1";
-    return { ...base, ok: true, summary: `Edited ${blocks} ${blocks === "1" ? "block" : "blocks"}` };
-  }
-  if (tool === "write_workspace") {
-    return { ...base, ok: true, summary: writtenBytes === null ? "Wrote file" : `Wrote ${writtenBytes} bytes` };
-  }
-  return { ...base, ok: true, summary: "Done" };
-}
-
-// conversation/src/turn/classify-errors.ts
-var OUT_OF_QUOTA_REASON = "The model provider refused the request: the account is out of credits or over its quota.";
-var MODEL_SPEND_CEILING_REASON = "The organization has reached its monthly model spend ceiling, so no more model calls are made until next month.";
-var REJECTED_KEY_REASON = "The model provider rejected the API key.";
-var ACCESS_DENIED_REASON = "The model provider denied access to the configured model.";
-var INVALID_REQUEST_REASON = "The model provider rejected the request as invalid.";
-var GENERIC_FAILURE_REASON = "The model provider failed to produce an answer.";
-var STATUS_IN_PARENTHESES = /\((\d{3})\)/;
-var STATUS_AT_START = /^(\d{3})\b/;
-var ERROR_CODE = /"code"\s*:\s*"([^"]+)"/;
-var ERROR_TYPE = /"type"\s*:\s*"([^"]+)"/;
-var ERROR_MESSAGE = /"message"\s*:\s*"((?:[^"\\]|\\.)*)"/;
-var OUT_OF_QUOTA_MARKER = /insufficient_quota|credit_balance_exhausted|no credits remaining/i;
-var SECRET_TOKEN = /\b(?:sk|pk|rk)-[A-Za-z0-9_-]{8,}|\bBearer\s+[A-Za-z0-9._~+/-]{8,}/g;
-var PROVIDER_MESSAGE_LOG_LIMIT = 300;
-function unescapeJsonString(body) {
-  try {
-    return JSON.parse(`"${body}"`);
-  } catch {
-    return body;
-  }
-}
-function parseProviderFailure(text3) {
-  const statusText = STATUS_IN_PARENTHESES.exec(text3)?.[1] ?? STATUS_AT_START.exec(text3)?.[1];
-  const code = ERROR_CODE.exec(text3)?.[1] ?? ERROR_TYPE.exec(text3)?.[1] ?? null;
-  return { status: statusText === void 0 ? null : Number(statusText), code };
-}
-function classifyModelFailure(detail) {
-  const text3 = typeof detail === "string" ? detail : JSON.stringify(detail ?? "");
-  const { status, code } = parseProviderFailure(text3);
-  if (OUT_OF_QUOTA_MARKER.test(text3)) return OUT_OF_QUOTA_REASON;
-  if (code === "model_spend_ceiling_reached") return MODEL_SPEND_CEILING_REASON;
-  if (status === 401 || code === "invalid_api_key") return REJECTED_KEY_REASON;
-  if (code === "model_access_denied" || status === 403 && code !== null) return ACCESS_DENIED_REASON;
-  if (code === "unsupported_value" || code === "invalid_request_error" || (status === 400 || status === 404) && code !== null) {
-    return INVALID_REQUEST_REASON;
-  }
-  return GENERIC_FAILURE_REASON;
-}
-function summarizeProviderFailure(detail) {
-  const text3 = typeof detail === "string" ? detail : JSON.stringify(detail ?? "");
-  const { status, code } = parseProviderFailure(text3);
-  const body = ERROR_MESSAGE.exec(text3)?.[1];
-  const readable = body === void 0 ? text3 : unescapeJsonString(body);
-  const message = redactSecrets(readable).replace(SECRET_TOKEN, "[redacted]");
-  return { status, code, message: message.length > PROVIDER_MESSAGE_LOG_LIMIT ? message.slice(0, PROVIDER_MESSAGE_LOG_LIMIT) : message };
-}
-
 // conversation/src/observability/log-line.ts
 var BARE_VALUE = /^[A-Za-z0-9_.:/@+-]+$/;
 var formatValue = (value) => {
@@ -8700,57 +9041,29 @@ function createAgentEventListener(writer, coalescer, thinking, attemptId, delive
   };
 }
 
-// conversation/src/turn/finalize.ts
-import { ROOT_CONVERSATION_ID as ROOT_CONVERSATION_ID3 } from "@earendil-works/pi-durable";
+// conversation/src/domain/message-erasure.ts
+import {
+  DeleteItemCommand as DeleteItemCommand4,
+  PutItemCommand as PutItemCommand8,
+  QueryCommand as QueryCommand11,
+  UpdateItemCommand as UpdateItemCommand7
+} from "@aws-sdk/client-dynamodb";
 
-// conversation/src/channels/events.ts
-var CHANNEL_MESSAGE_CREATED = "channel.message.created";
-function channelMessageCreatedEvent(ids) {
-  return {
-    detailType: CHANNEL_MESSAGE_CREATED,
-    detail: { tenant_id: ids.tenantId, message_id: ids.messageId, binding_id: ids.bindingId }
-  };
-}
+// conversation/src/pi/session-drop.ts
+import {
+  BatchWriteItemCommand,
+  QueryCommand as QueryCommand9
+} from "@aws-sdk/client-dynamodb";
+import { DeleteObjectsCommand, ListObjectVersionsCommand } from "@aws-sdk/client-s3";
 
-// conversation/src/channels/delivery.ts
-function replyOriginOf(lines, turn, replySeq) {
-  if (turn.promptMessageSeq === null) return null;
-  const promptSeq = turn.promptMessageSeq;
-  const prompt = lines.find((line) => line.seq === promptSeq);
-  if (prompt?.origin === void 0) return null;
-  const inputs = lines.filter((line) => line.authorKind !== "bot" && line.addressedToBotId === turn.botId && line.seq >= promptSeq && line.seq < replySeq && line.origin !== void 0).sort((left, right) => right.seq - left.seq);
-  return inputs[0]?.origin ?? prompt.origin;
-}
-async function recordReplyDelivery(recorder, reply, origin) {
-  const now2 = recorder.clock.now();
-  await recorder.store.putDeliveryIfAbsent({
-    tenantId: reply.tenantId,
-    messageId: reply.messageId,
-    bindingId: origin.bindingId,
-    channelId: reply.channelId,
-    messageSeq: reply.messageSeq,
-    conversationKey: origin.conversationKey,
-    recipientExternalId: origin.senderExternalId,
-    inReplyToExternalMessageId: origin.externalMessageId,
-    state: "pending",
-    attempts: 0,
-    failureClass: null,
-    reasonCode: null,
-    providerMessageId: null,
-    createdAt: now2,
-    updatedAt: now2
-  });
-  try {
-    await recorder.events.publish(channelMessageCreatedEvent({ tenantId: reply.tenantId, messageId: reply.messageId, bindingId: origin.bindingId }));
-  } catch (error) {
-    recorder.reportPublishFailure({
-      tenantId: reply.tenantId,
-      messageId: reply.messageId,
-      bindingId: origin.bindingId,
-      errorName: error instanceof Error ? error.name : "UnknownError"
-    });
-  }
-}
+// conversation/src/ledger/call-cost-copy.ts
+import { createHash as createHash3 } from "node:crypto";
+import {
+  PutItemCommand as PutItemCommand7,
+  QueryCommand as QueryCommand10
+} from "@aws-sdk/client-dynamodb";
+import { BACKGROUND_CONTEXT as BACKGROUND_CONTEXT4 } from "@earendil-works/chord/context";
+import { createSession as createSession2, ROOT_CONVERSATION_ID as ROOT_CONVERSATION_ID3 } from "@earendil-works/pi-durable";
 
 // conversation/src/ledger/call-cost.ts
 import {
@@ -9112,6 +9425,110 @@ async function readCallCostRecords(session, storage, conversationId, context) {
   return records.sort((left, right) => left.entryId - right.entryId);
 }
 
+// conversation/src/ledger/call-cost-copy.ts
+var CALL_COST_COPY_PREFIX = "call#";
+var turnPartition = (tenantId, turnId) => `${tenantId}#turn#${turnId}`;
+function callCostCopySortKey(record) {
+  const identity = [record.kind, record.entryId, record.provider, record.model, record.inputTokens, record.cacheReadTokens, record.cacheWriteTokens, record.outputTokens].join("|");
+  return `${CALL_COST_COPY_PREFIX}${record.kind}#${String(record.entryId).padStart(10, "0")}#${createHash3("sha256").update(identity).digest("hex").slice(0, 16)}`;
+}
+async function copyCallCostsOut(client, tableName, tenantId, records) {
+  for (const record of records) {
+    await client.send(
+      new PutItemCommand7({
+        TableName: tableName,
+        Item: {
+          pk: { S: turnPartition(tenantId, record.turnId) },
+          sk: { S: callCostCopySortKey(record) },
+          tenant_id: { S: tenantId },
+          turn_id: { S: record.turnId },
+          record: { S: JSON.stringify(record) }
+        }
+      })
+    );
+  }
+  return records.length;
+}
+
+// conversation/src/domain/message-erasure.ts
+var PENDING_ERASURE_PARTITION = "ERASURE#pending";
+async function hasPendingErasure(store, tenantId, channelId) {
+  const page2 = await store.client.send(
+    new QueryCommand11({
+      TableName: store.tableName,
+      KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
+      ExpressionAttributeValues: { ":pk": { S: PENDING_ERASURE_PARTITION }, ":prefix": { S: `${tenantId}#${channelId}#` } },
+      ConsistentRead: true,
+      Limit: 1
+    })
+  );
+  return (page2.Items ?? []).length > 0;
+}
+
+// conversation/src/turn/after-turn-erasure.ts
+async function requestPendingErasureCompletion(deps, tenantId, channelId) {
+  if (deps.erasureQueue === void 0) return;
+  try {
+    if (await hasPendingErasure({ client: deps.client, tableName: deps.messagingTableName }, tenantId, channelId)) {
+      await deps.erasureQueue.send({ type: "complete", tenantId, channelId });
+    }
+  } catch (error) {
+    console.info(`erasure_completion_request_failed tenant_id=${tenantId} channel_id=${channelId} detail=${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+// conversation/src/turn/finalize.ts
+import { ROOT_CONVERSATION_ID as ROOT_CONVERSATION_ID5 } from "@earendil-works/pi-durable";
+
+// conversation/src/channels/events.ts
+var CHANNEL_MESSAGE_CREATED = "channel.message.created";
+function channelMessageCreatedEvent(ids) {
+  return {
+    detailType: CHANNEL_MESSAGE_CREATED,
+    detail: { tenant_id: ids.tenantId, message_id: ids.messageId, binding_id: ids.bindingId }
+  };
+}
+
+// conversation/src/channels/delivery.ts
+function replyOriginOf(lines, turn, replySeq) {
+  if (turn.promptMessageSeq === null) return null;
+  const promptSeq = turn.promptMessageSeq;
+  const prompt = lines.find((line) => line.seq === promptSeq);
+  if (prompt?.origin === void 0) return null;
+  const inputs = lines.filter((line) => line.authorKind !== "bot" && line.addressedToBotId === turn.botId && line.seq >= promptSeq && line.seq < replySeq && line.origin !== void 0).sort((left, right) => right.seq - left.seq);
+  return inputs[0]?.origin ?? prompt.origin;
+}
+async function recordReplyDelivery(recorder, reply, origin) {
+  const now2 = recorder.clock.now();
+  await recorder.store.putDeliveryIfAbsent({
+    tenantId: reply.tenantId,
+    messageId: reply.messageId,
+    bindingId: origin.bindingId,
+    channelId: reply.channelId,
+    messageSeq: reply.messageSeq,
+    conversationKey: origin.conversationKey,
+    recipientExternalId: origin.senderExternalId,
+    inReplyToExternalMessageId: origin.externalMessageId,
+    state: "pending",
+    attempts: 0,
+    failureClass: null,
+    reasonCode: null,
+    providerMessageId: null,
+    createdAt: now2,
+    updatedAt: now2
+  });
+  try {
+    await recorder.events.publish(channelMessageCreatedEvent({ tenantId: reply.tenantId, messageId: reply.messageId, bindingId: origin.bindingId }));
+  } catch (error) {
+    recorder.reportPublishFailure({
+      tenantId: reply.tenantId,
+      messageId: reply.messageId,
+      bindingId: origin.bindingId,
+      errorName: error instanceof Error ? error.name : "UnknownError"
+    });
+  }
+}
+
 // conversation/src/ledger/turn-cost.ts
 import {
   TransactionCanceledException as TransactionCanceledException5,
@@ -9336,6 +9753,95 @@ async function projectTurnCost(deps, dimensions, summary) {
   }
 }
 
+// conversation/src/pi/message-activity.ts
+import { BACKGROUND_CONTEXT as BACKGROUND_CONTEXT5 } from "@earendil-works/chord/context";
+import { ROOT_CONVERSATION_ID as ROOT_CONVERSATION_ID4 } from "@earendil-works/pi-durable";
+var ACTIVITY_ITEM_LIMIT = 50;
+var ENTRY_PAGE_SIZE2 = 200;
+var countingItem = (omitted) => ({
+  call_id: "more",
+  tool: "more",
+  summary: `${omitted} more tool calls`,
+  arguments: {},
+  arguments_truncated: false,
+  ok: null,
+  result_summary: null,
+  output: null,
+  output_truncated: false,
+  duration_ms: null
+});
+function capActivity(items, totalCalls = items.length) {
+  if (totalCalls <= ACTIVITY_ITEM_LIMIT) return [...items];
+  const kept = ACTIVITY_ITEM_LIMIT - 1;
+  return [...items.slice(0, kept), countingItem(totalCalls - kept)];
+}
+var ACTIVITY_RECORD_BYTE_LIMIT = 1e5;
+var serializedBytes = (items) => Buffer.byteLength(JSON.stringify(items), "utf8");
+function fitActivityToRecord(items) {
+  if (serializedBytes(items) <= ACTIVITY_RECORD_BYTE_LIMIT) return [...items];
+  let kept = items.length;
+  while (kept > 0 && serializedBytes([...items.slice(0, kept), countingItem(items.length - kept + 1)]) > ACTIVITY_RECORD_BYTE_LIMIT) kept -= 1;
+  return [...items.slice(0, kept), countingItem(items.length - kept)];
+}
+async function readTurnActivity(storage, afterEntryId, answerEntryId, context = BACKGROUND_CONTEXT5) {
+  const newestFirst = [];
+  let cursor;
+  do {
+    const page2 = await storage.scanEntries(
+      { conversationId: ROOT_CONVERSATION_ID4, minEntryId: afterEntryId + 1, maxEntryId: answerEntryId },
+      ENTRY_PAGE_SIZE2,
+      cursor,
+      context
+    );
+    newestFirst.push(...page2.items);
+    cursor = page2.next;
+  } while (cursor !== void 0);
+  const calls = /* @__PURE__ */ new Map();
+  let totalCalls = 0;
+  for (const entry of newestFirst.reverse()) {
+    const message = entry.model?.[0];
+    if (message?.role === "assistant") {
+      for (const call of toolCallsOf(message.content)) {
+        totalCalls += 1;
+        if (calls.size >= ACTIVITY_ITEM_LIMIT) continue;
+        const fields = toolCallFields(call.name, call.id, call.arguments);
+        calls.set(call.id, {
+          id: call.id,
+          writtenBytes: fields.writtenBytes,
+          item: {
+            call_id: fields.callId,
+            tool: fields.tool,
+            summary: fields.summary,
+            arguments: fields.toolArguments,
+            arguments_truncated: fields.argumentsTruncated,
+            ok: null,
+            result_summary: null,
+            output: null,
+            output_truncated: false,
+            duration_ms: null
+          }
+        });
+      }
+    } else if (message?.role === "toolResult") {
+      const recorded = calls.get(message.toolCallId);
+      if (recorded === void 0) continue;
+      const fields = toolResultFields(
+        recorded.item.tool,
+        recorded.id,
+        textOf(message.content),
+        message.isError === true,
+        recorded.writtenBytes,
+        null
+      );
+      recorded.item.ok = fields.ok;
+      recorded.item.result_summary = fields.summary;
+      recorded.item.output = fields.output;
+      recorded.item.output_truncated = fields.outputTruncated;
+    }
+  }
+  return capActivity([...calls.values()].map((call) => call.item), totalCalls);
+}
+
 // conversation/src/turn/finalize.ts
 var replyMessageIdFor = (turnId) => `reply-${turnId}`;
 var statusOfPoint = (point) => point === "resumed" ? "running" : point;
@@ -9354,6 +9860,7 @@ async function recordTurnCost(inputs, point, messageSeq = null) {
   const records = (await readCallCostRecords(session.harness, session.storage, root.id, context)).filter(
     (record) => record.turnId === turn.turnId
   );
+  await copyCallCostsOut(deps.client, deps.messagingTableName, turn.tenantId, records);
   const summary = summarizeTurnCost(records);
   if (summary === null) return;
   await projectTurnCost(
@@ -9377,7 +9884,7 @@ async function commitFinalAnswer(inputs, answerEntryId) {
   const { deps, turn, session, context } = inputs;
   const body = await readEntryBody(session.storage, answerEntryId, context) ?? "";
   const messageId = replyMessageIdFor(turn.turnId);
-  const log = await session.harness.snapshot(ChannelLogDoc, ROOT_CONVERSATION_ID3, context);
+  const log = await session.harness.snapshot(ChannelLogDoc, ROOT_CONVERSATION_ID5, context);
   const existing = log?.lines.find((line) => line.messageId === messageId);
   const mailbox = { client: deps.client, tableName: deps.messagingTableName };
   const createdAt = existing?.createdAt ?? deps.turns.clock.now().toISOString();
@@ -9395,6 +9902,21 @@ async function commitFinalAnswer(inputs, answerEntryId) {
     },
     context
   );
+  const previousAnswerEntryId = (log?.lines ?? []).filter((line) => line.authorKind === "bot" && line.authorId === turn.botId && line.entryId < answerEntryId).reduce((newest, line) => Math.max(newest, line.entryId), 0);
+  const activity = fitActivityToRecord(await readTurnActivity(session.storage, previousAnswerEntryId, answerEntryId, context));
+  await deps.messaging.putMessage({
+    messageId,
+    channelId: turn.channelId,
+    tenantId: turn.tenantId,
+    seq: messageSeq,
+    authorKind: "bot",
+    authorId: turn.botId,
+    body,
+    addressedToBotId: null,
+    createdAt: new Date(createdAt),
+    ...turn.promptMessageSeq === null ? {} : { inReplyToSeq: turn.promptMessageSeq },
+    ...activity.length === 0 ? {} : { activity }
+  });
   for (const participant of inputs.channel.participants) {
     if (participant.kind !== "bot" || participant.actorId === turn.botId) continue;
     await put(mailbox, {
@@ -9417,6 +9939,175 @@ async function commitFinalAnswer(inputs, answerEntryId) {
     }
   }
   return { messageSeq, body };
+}
+
+// conversation/src/turn/model-call-watch.ts
+var PROGRESS_EVENT_TYPES = /* @__PURE__ */ new Set(["message_update", "tool_execution_start", "tool_execution_end"]);
+var ModelCallWatch = class {
+  lastEventAtMilliseconds;
+  lastEventType = null;
+  modelRequestOutstanding = false;
+  runningTools = 0;
+  modelRequests = 0;
+  madeProgress = false;
+  /** @param startedAtMilliseconds When the attempt started, the silence clock's origin. */
+  constructor(startedAtMilliseconds) {
+    this.lastEventAtMilliseconds = startedAtMilliseconds;
+  }
+  /** Record a batch of Pi events delivered at `nowMilliseconds`. */
+  observe(events, nowMilliseconds) {
+    for (const event of events) {
+      this.lastEventAtMilliseconds = nowMilliseconds;
+      this.lastEventType = event.type;
+      if (PROGRESS_EVENT_TYPES.has(event.type)) this.madeProgress = true;
+      switch (event.type) {
+        case "turn_start":
+          this.modelRequestOutstanding = true;
+          this.modelRequests += 1;
+          break;
+        case "tool_execution_start":
+          this.modelRequestOutstanding = false;
+          this.runningTools += 1;
+          break;
+        case "tool_execution_end":
+          this.runningTools = Math.max(0, this.runningTools - 1);
+          break;
+        case "turn_end":
+        case "run_end":
+          this.modelRequestOutstanding = false;
+          break;
+        default:
+          break;
+      }
+    }
+  }
+  /** What the attempt is waiting on at `nowMilliseconds`. */
+  snapshot(nowMilliseconds) {
+    return {
+      modelRequestOutstanding: this.modelRequestOutstanding,
+      toolRunning: this.runningTools > 0,
+      modelRequests: this.modelRequests,
+      lastEventType: this.lastEventType,
+      silentMilliseconds: Math.max(0, nowMilliseconds - this.lastEventAtMilliseconds),
+      madeProgress: this.madeProgress
+    };
+  }
+};
+
+// conversation/src/turn/pi-diagnostics.ts
+var NOISY_EVENT_TYPES = /* @__PURE__ */ new Set(["message_update", "tool_execution_update"]);
+var readable = (value) => summarizeProviderFailure(typeof value === "string" ? value : JSON.stringify(value ?? "")).message;
+var settledText = (record) => `${String(record.id)}:${record.status}${record.reason === void 0 ? "" : `:${String(record.reason)}`}${record.detail === void 0 ? "" : `:${readable(record.detail)}`}`;
+function describePiEvents(events) {
+  const kept = events.filter((event) => !NOISY_EVENT_TYPES.has(event.type));
+  if (kept.length === 0) return null;
+  const details = [];
+  for (const event of kept) {
+    if (event.type === "task_failed") details.push(`task_failed:${String(event.kind)}:${readable(event.message)}`);
+    else if (event.type === "auto_retry_start") details.push(`auto_retry_start:attempt=${String(event.attempt)}:at=${String(event.at)}:${readable(event.errorMessage)}`);
+    else if (event.type === "submission") details.push(`submission:${settledText(event.record)}`);
+  }
+  return { events: kept.map((event) => event.type).join(","), deltas: events.length - kept.length, details: details.join(" | ") };
+}
+async function describePiState(harness, context) {
+  const inspection = await harness.inspect(context);
+  return {
+    scheduling: inspection.scheduling,
+    tasks: inspection.tasks.map((task) => `${task.record.kind}:${task.record.state.status}:${task.state.kind}${task.state.kind === "blocked" ? `:${task.state.reason}` : ""}`).join(",") || "none",
+    submissions: inspection.submissions.map(settledText).join(",") || "none"
+  };
+}
+
+// conversation/src/turn/rebuild-dropped-session.ts
+import { ROOT_CONVERSATION_ID as ROOT_CONVERSATION_ID8 } from "@earendil-works/pi-durable";
+
+// conversation/src/pi/session-rebuild.ts
+import { BACKGROUND_CONTEXT as BACKGROUND_CONTEXT7 } from "@earendil-works/chord/context";
+import { createModels as createModels2 } from "@earendil-works/pi-ai/models";
+import { AssistantEntry as AssistantEntry3, ROOT_CONVERSATION_ID as ROOT_CONVERSATION_ID7 } from "@earendil-works/pi-durable";
+
+// conversation/src/migration/copy.ts
+import { GetItemCommand as GetItemCommand10 } from "@aws-sdk/client-dynamodb";
+import { BACKGROUND_CONTEXT as BACKGROUND_CONTEXT6 } from "@earendil-works/chord/context";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { AssistantEntry as AssistantEntry2, ROOT_CONVERSATION_ID as ROOT_CONVERSATION_ID6 } from "@earendil-works/pi-durable";
+
+// conversation/src/migration/legacy-layout.ts
+import {
+  GetItemCommand as GetItemCommand8,
+  QueryCommand as QueryCommand12,
+  ScanCommand as ScanCommand3
+} from "@aws-sdk/client-dynamodb";
+
+// conversation/src/migration/migration-state.ts
+import {
+  GetItemCommand as GetItemCommand9,
+  PutItemCommand as PutItemCommand9
+} from "@aws-sdk/client-dynamodb";
+
+// conversation/src/migration/copy.ts
+var MIGRATED_PROVIDER = "openai";
+var MIGRATED_MODEL = "migrated";
+var ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
+var timestampOf = (createdAt) => {
+  const parsed = Date.parse(createdAt);
+  if (Number.isNaN(parsed)) throw new Error(`message created_at is not a timestamp: ${JSON.stringify(createdAt)}`);
+  return parsed;
+};
+var migratedAssistantMessage = (message) => ({
+  role: "assistant",
+  content: [{ type: "text", text: message.body }],
+  api: "openai-responses",
+  provider: MIGRATED_PROVIDER,
+  model: MIGRATED_MODEL,
+  usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: ZERO_COST },
+  stopReason: "stop",
+  timestamp: timestampOf(message.createdAt)
+});
+
+// conversation/src/pi/session-rebuild.ts
+var REBUILD_COMMIT_BATCH_SIZE = 25;
+async function writeRecordMessages(harness, botId, messages) {
+  let written = 0;
+  for (let start = 0; start < messages.length; start += REBUILD_COMMIT_BATCH_SIZE) {
+    const batch = messages.slice(start, start + REBUILD_COMMIT_BATCH_SIZE);
+    await harness.commit(async (tx) => {
+      const log = await tx.doc(ChannelLogDoc, ROOT_CONVERSATION_ID7);
+      const known = new Set(log.lines.map((line) => line.messageId));
+      for (const message of batch) {
+        if (known.has(message.messageId)) continue;
+        const createdAt = message.createdAt.toISOString();
+        const draft = {
+          seq: message.seq,
+          messageId: message.messageId,
+          authorKind: message.authorKind,
+          authorId: message.authorId,
+          addressedToBotId: message.addressedToBotId,
+          createdAt,
+          ...message.origin === void 0 ? {} : { origin: message.origin }
+        };
+        const own = message.authorKind === "bot" && message.authorId === botId;
+        const entry = own ? await tx.appendEntry(AssistantEntry3, ROOT_CONVERSATION_ID7, {
+          model: [migratedAssistantMessage({ ...draft, tenantId: message.tenantId, channelId: message.channelId, body: message.body })]
+        }) : await tx.appendEntry(ROOT_CONVERSATION_ID7, attributedWriteEntryDraft({ ...draft, body: message.body }));
+        log.lines.push({ ...draft, entryId: entry.id });
+        written += 1;
+      }
+    }, BACKGROUND_CONTEXT7);
+  }
+  return written;
+}
+var rowsForRebuild = (record, unreadSeqs) => record.filter((message) => message.deletedAt === void 0 && !unreadSeqs.has(message.seq));
+
+// conversation/src/turn/rebuild-dropped-session.ts
+async function rebuildDroppedSession(deps, session, tenantId, botId, channelId, context) {
+  const log = await session.harness.snapshot(ChannelLogDoc, ROOT_CONVERSATION_ID8, context);
+  if (log !== void 0 && log.lines.length > 0) return 0;
+  const record = await deps.messaging.listMessages(tenantId, channelId, 0);
+  const unread = new Set(
+    (await list({ client: deps.client, tableName: deps.messagingTableName }, tenantId, botId, channelId)).map((item) => item.seq)
+  );
+  return writeRecordMessages(session.harness, botId, rowsForRebuild(record, unread));
 }
 
 // conversation/src/domain/actions.ts
@@ -9479,14 +10170,14 @@ async function expireLostComputerActions(deps, tenantId) {
 }
 
 // conversation/src/auth/worker-credentials.ts
-import { createHash as createHash3, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash as createHash4, randomBytes, timingSafeEqual } from "node:crypto";
 var TOKEN_SEPARATOR = ".";
 function workerIdOfToken(token) {
   const index = token.lastIndexOf(TOKEN_SEPARATOR);
   return index <= 0 ? null : token.slice(0, index);
 }
 function hashWorkerToken(token) {
-  return createHash3("sha256").update(token).digest("hex");
+  return createHash4("sha256").update(token).digest("hex");
 }
 function verifyWorkerTokenHash(token, tokenHash) {
   const expected = Buffer.from(hashWorkerToken(token));
@@ -9827,18 +10518,30 @@ async function yieldAttempt(deps, tenantId, turnId, attemptId) {
 }
 
 // conversation/src/turn/executor.ts
+var MAILBOX_REMOVAL_CONCURRENCY = 25;
+var ATTRIBUTED_MESSAGES_PER_COMMIT = 50;
 var DEFAULT_EXECUTOR_TUNING = {
   renewIntervalMilliseconds: 2e4,
   mailboxPollMilliseconds: 500,
   yieldBelowMilliseconds: DEFAULT_YIELD_BELOW_MILLISECONDS,
+  modelCallDeadlineMilliseconds: 12e4,
+  maximumFruitlessYields: 1,
   tokenFlushBytes: DEFAULT_TOKEN_FLUSH_BYTES,
   tokenFlushMilliseconds: DEFAULT_TOKEN_FLUSH_MILLISECONDS,
   retry: { maxRetries: 2, baseDelayMilliseconds: 1e3 },
   compaction: { keepRecentTokens: 2e4 }
 };
 var EVENT_DELIVERY_WAIT_MILLISECONDS = 2e3;
+async function recordBodyOf(messaging, item) {
+  const row = (await messaging.listMessages(item.tenantId, item.channelId, item.seq - 1)).find((message) => message.seq === item.seq);
+  return row === void 0 || row.deletedAt !== void 0 ? "" : row.body;
+}
+var completedEventBody = (body) => Buffer.byteLength(body, "utf8") > MESSAGE_BODY_INLINE_BYTES ? "" : body;
 var MISSING_PROMPT_REASON = "The message this turn was meant to answer is missing.";
 var MISSING_SUBJECT_REASON = "The bot or the channel of this turn no longer exists.";
+var MODEL_CALL_DEADLINE_REASON = "The model provider did not answer in time, so the turn was stopped.";
+var NO_PROGRESS_REASON = "The turn handed itself on without making progress, so it was stopped.";
+var ABORT_WAIT_MILLISECONDS = 2e3;
 var UNCERTAIN_COMMIT_REASON = "The conversation could not confirm its last write; the turn is being reconciled.";
 var OWNER_CLOSED_FOR_HANDOFF = "The owner closed to hand the turn to the computer.";
 var AttemptLost = class extends Error {
@@ -9889,13 +10592,15 @@ var TurnAttempt = class {
   stream = null;
   bot = null;
   channel = null;
+  modelWatch;
   constructor(job, deps, tuning, attemptId, turn) {
     this.job = job;
     this.deps = deps;
     this.tuning = tuning;
     this.attemptId = attemptId;
     this.turn = turn;
-    this.context = deps.context ?? BACKGROUND_CONTEXT4;
+    this.context = deps.context ?? BACKGROUND_CONTEXT8;
+    this.modelWatch = new ModelCallWatch(Date.now());
     this.mailbox = { client: deps.client, tableName: deps.messagingTableName };
     this.writer = new TurnEventWriter(deps.turns, job.tenantId, job.turnId, attemptId);
     this.coalescer = new TokenCoalescer({
@@ -9963,7 +10668,7 @@ var TurnAttempt = class {
           this.deps.boards
         ),
         (this.deps.computerTools ?? computerToolsExtension)(this.computerHandoff()),
-        toolGateExtension(this.toolGateDependencies())
+        toolGateExtension(this.toolGateDependencies(), this.operatorPolicyDecider())
       ],
       context: this.context,
       env: this.deps.env,
@@ -9992,8 +10697,15 @@ var TurnAttempt = class {
     const root = await session.harness.root(this.context, { agent });
     this.root = root;
     await root.configure(agent, this.context);
+    await rebuildDroppedSession(this.deps, session, this.job.tenantId, this.job.botId, this.turn.channelId, this.context);
     this.stream = await watchEvents(session.harness, root.id, this.context);
-    this.stream.start(createAgentEventListener(this.writer, this.coalescer, this.thinkingCoalescer, this.attemptId, this.delivery));
+    const forwardEvents = createAgentEventListener(this.writer, this.coalescer, this.thinkingCoalescer, this.attemptId, this.delivery);
+    this.stream.start(async (events) => {
+      this.modelWatch.observe(events, Date.now());
+      const batch = describePiEvents(events);
+      if (batch !== null) console.info(formatLogLine("pi_events", { turn_id: this.job.turnId, attempt: this.turn.attempt, ...batch }));
+      await forwardEvents(events);
+    });
     this.renewTimer = setInterval(() => void this.renew(), this.tuning.renewIntervalMilliseconds);
     return this.drive(session, root);
   }
@@ -10010,9 +10722,13 @@ var TurnAttempt = class {
       await this.waitForProgress();
       await this.guard(session);
       if (this.parkCall !== null) return this.parkOnComputer(this.parkCall);
+      if (this.modelCallExpired()) return this.failExpiredModelCall(root);
       if (this.mustYield()) return this.yieldTurn();
       await this.pumpMailbox(session, root);
-      if (this.inputs.some((input) => input.settled === null)) continue;
+      if (this.inputs.some((input) => input.settled === null)) {
+        if (this.endedRun() !== void 0) await this.withdrawQueuedInputs(root);
+        continue;
+      }
       if (!closing) {
         await beginClosing(this.deps.turns, this.job.tenantId, this.job.turnId, this.attemptId);
         closing = true;
@@ -10023,15 +10739,25 @@ var TurnAttempt = class {
     }
     return this.conclude(session, root);
   }
+  /** The input whose run ended without an answer (model error, fault, no model): Pi starts nothing after it. */
+  endedRun() {
+    return this.inputs.find((input) => input.settled?.status === "unanswered" && input.settled.reason !== "aborted");
+  }
+  /** A run that ends unanswered does not place the inputs queued behind it, so withdraw them and let the turn report the failure. */
+  async withdrawQueuedInputs(root) {
+    console.info(formatLogLine("queued_inputs_withdrawn", { turn_id: this.job.turnId, attempt: this.turn.attempt, unsettled_inputs: this.inputs.filter((input) => input.settled === null).length }));
+    await root.abort(this.context);
+  }
   async conclude(session, root) {
-    await this.delivery.untilSettled(this.inputs[this.inputs.length - 1].submission.id, EVENT_DELIVERY_WAIT_MILLISECONDS);
+    const concluding = this.endedRun() ?? this.inputs[this.inputs.length - 1];
+    await this.delivery.untilSettled(concluding.submission.id, EVENT_DELIVERY_WAIT_MILLISECONDS);
     this.deps.faults?.maybeCrash("model_acceptance", "after");
     await this.flushStreams();
     await this.guard(session);
     if (!await renewAttempt(this.deps, this.job.tenantId, this.job.turnId, this.attemptId)) {
       throw new AttemptLost();
     }
-    const last = this.inputs[this.inputs.length - 1].settled;
+    const last = concluding.settled;
     if (last.type !== "input" || last.status !== "done") {
       if (last.status === "unanswered" && last.reason === "model_error") {
         const { status, code, message } = summarizeProviderFailure(last.detail);
@@ -10045,8 +10771,28 @@ var TurnAttempt = class {
     const reply = await commitFinalAnswer(inputs, last.answer);
     await recordTurnCost(inputs, "completed", reply.messageSeq);
     this.deps.faults?.maybeCrash("completion_append", "after");
-    await completeTurn(this.deps.turns, this.job.tenantId, this.job.turnId, this.attemptId, reply.messageSeq, reply.body);
+    await completeTurn(this.deps.turns, this.job.tenantId, this.job.turnId, this.attemptId, reply.messageSeq, completedEventBody(reply.body));
+    recordTurnCompletedMetric(this.job.turnId);
+    await requestPendingErasureCompletion(this.deps, this.job.tenantId, this.turn.channelId);
     return "done";
+  }
+  operatorPolicy = null;
+  operatorPolicyDecider() {
+    this.operatorPolicy ??= this.deps.operatorPolicy ?? new OperatorPolicyDecider({
+      store: new DynamoPolicyHistoryStore(this.deps.client, this.deps.messagingTableName),
+      scope: { tenantId: this.job.tenantId, botId: this.job.botId, channelId: this.turn.channelId },
+      turnId: this.job.turnId,
+      now: () => this.deps.turns.clock.now(),
+      newEventIdentifier: () => this.deps.turns.ids.next(),
+      resolveFacts: operatorFactsResolver(this.deps.messaging, {
+        tenantId: this.job.tenantId,
+        turnId: this.job.turnId,
+        botId: this.job.botId,
+        channelId: this.turn.channelId,
+        promptAuthorId: this.turn.promptAuthorId
+      })
+    });
+    return this.operatorPolicy;
   }
   toolGateDependencies() {
     const policy = new PolicyControl({
@@ -10146,7 +10892,65 @@ var TurnAttempt = class {
     if (remaining === void 0 || remaining() >= this.tuning.yieldBelowMilliseconds) return false;
     return this.inputs.some((input) => input.settled === null);
   }
+  modelCallExpired() {
+    if (!this.inputs.some((input) => input.settled === null)) return false;
+    const waiting = this.modelWatch.snapshot(Date.now());
+    return !waiting.toolRunning && waiting.silentMilliseconds >= this.tuning.modelCallDeadlineMilliseconds;
+  }
+  waitFields() {
+    const waiting = this.modelWatch.snapshot(Date.now());
+    return {
+      turn_id: this.job.turnId,
+      attempt: this.turn.attempt,
+      unsettled_inputs: this.inputs.filter((input) => input.settled === null).length,
+      model_request_outstanding: waiting.modelRequestOutstanding,
+      model_requests: waiting.modelRequests,
+      tool_running: waiting.toolRunning,
+      last_event: waiting.lastEventType,
+      silent_ms: waiting.silentMilliseconds,
+      made_progress: waiting.madeProgress
+    };
+  }
+  async logPiState() {
+    try {
+      console.info(formatLogLine("pi_state", { turn_id: this.job.turnId, attempt: this.turn.attempt, ...await describePiState(this.session.harness, this.context) }));
+    } catch (error) {
+      console.info(formatLogLine("pi_state_unreadable", { turn_id: this.job.turnId, error: error instanceof Error ? error.name : "unknown" }));
+    }
+  }
+  async failExpiredModelCall(root) {
+    await this.logPiState();
+    console.info(formatLogLine("model_call_deadline_exceeded", { ...this.waitFields(), deadline_ms: this.tuning.modelCallDeadlineMilliseconds }));
+    const withdrawn = delay(ABORT_WAIT_MILLISECONDS);
+    await Promise.race([root.abort(this.context).catch(() => void 0), withdrawn.promise]);
+    withdrawn.cancel();
+    await this.flushStreams();
+    this.writer.throwIfFailed();
+    const cost = recordTurnCost(this.finalizeInputs(this.session, root), "failed").catch(() => void 0);
+    const costWait = delay(ABORT_WAIT_MILLISECONDS);
+    await Promise.race([cost, costWait.promise]);
+    costWait.cancel();
+    await failTurn(this.deps.turns, this.job.tenantId, this.job.turnId, this.attemptId, MODEL_CALL_DEADLINE_REASON);
+    recordTurnFailedMetric(this.job.turnId, MODEL_CALL_DEADLINE_REASON);
+    return "failed";
+  }
+  async fruitlessYieldsSoFar() {
+    let count = 0;
+    for (const event of await this.deps.turns.store.listEvents(this.job.tenantId, this.job.turnId, 0)) {
+      if (event.kind === "attempt.relinquished") count += 1;
+      else if (["turn.token", "turn.thinking", "tool.call", "tool.result"].includes(event.kind)) count = 0;
+    }
+    return count;
+  }
   async yieldTurn() {
+    const waiting = this.modelWatch.snapshot(Date.now());
+    const fields = { ...this.waitFields(), remaining_ms: this.deps.remainingMilliseconds?.() };
+    if (!waiting.madeProgress && await this.fruitlessYieldsSoFar() >= this.tuning.maximumFruitlessYields) {
+      console.info(formatLogLine("turn_yield_refused", { ...fields, maximum_fruitless_yields: this.tuning.maximumFruitlessYields }));
+      return this.fail(NO_PROGRESS_REASON);
+    }
+    console.info(formatLogLine("turn_yielded", fields));
+    await this.logPiState();
     await this.flushStreams();
     this.writer.throwIfFailed();
     await recordTurnCost(this.finalizeInputs(this.session, this.root), "yielded");
@@ -10160,6 +10964,8 @@ var TurnAttempt = class {
       await recordTurnCost(this.finalizeInputs(this.session, this.root), "failed");
     }
     await failTurn(this.deps.turns, this.job.tenantId, this.job.turnId, this.attemptId, reason);
+    recordTurnFailedMetric(this.job.turnId, reason);
+    await requestPendingErasureCompletion(this.deps, this.job.tenantId, this.turn.channelId);
     return "failed";
   }
   finalizeInputs(session, root) {
@@ -10196,8 +11002,16 @@ var TurnAttempt = class {
   }
   async cleanup() {
     if (this.renewTimer !== null) clearInterval(this.renewTimer);
-    await this.stream?.stop().catch(() => void 0);
-    await this.session?.close().catch(() => void 0);
+    const closing = delay(ABORT_WAIT_MILLISECONDS);
+    await Promise.race([
+      (async () => {
+        await this.stream?.stop().catch(() => void 0);
+        await this.session?.close().catch(() => void 0);
+      })(),
+      closing.promise
+    ]);
+    closing.cancel();
+    await this.operatorPolicy?.dispose?.();
   }
   async guard(session) {
     if (this.fatal !== null) throw this.fatal;
@@ -10266,22 +11080,42 @@ var TurnAttempt = class {
     await this.recordPending(session);
     const tracked = new Set(this.inputs.map((input) => input.item?.messageId));
     const items = await list(this.mailbox, this.job.tenantId, this.job.botId, this.turn.channelId);
+    let bystanderItemsAwaitingWrite = [];
+    const writeBystanderItemsAsOneCommit = async () => {
+      if (bystanderItemsAwaitingWrite.length === 0) return;
+      const batch = bystanderItemsAwaitingWrite;
+      bystanderItemsAwaitingWrite = [];
+      for (let start = 0; start < batch.length; start += ATTRIBUTED_MESSAGES_PER_COMMIT) {
+        await writeAttributedMessages(
+          session.harness,
+          batch.slice(start, start + ATTRIBUTED_MESSAGES_PER_COMMIT).map(({ item, body }) => ({ ...draftOf(item), body })),
+          this.context
+        );
+      }
+      for (let start = 0; start < batch.length; start += MAILBOX_REMOVAL_CONCURRENCY) {
+        await Promise.all(
+          batch.slice(start, start + MAILBOX_REMOVAL_CONCURRENCY).map(({ item }) => remove(this.mailbox, item))
+        );
+      }
+    };
     for (const item of items) {
       if (tracked.has(item.messageId)) continue;
       const isPrompt = item.seq === this.turn.promptMessageSeq;
+      const body = item.bodyInRecord === true ? await recordBodyOf(this.deps.messaging, item) : item.body;
       if (isPrompt || item.addressedToBotId === this.job.botId) {
+        await writeBystanderItemsAsOneCommit();
         const requestId = isPrompt ? `turn:${this.job.turnId}` : `msg:${item.messageId}`;
         const submission = await root.submit(
-          isPrompt ? { type: "input", content: item.body, requestId } : { type: "input", content: item.body, requestId, whenBusy: "steer" },
+          isPrompt ? { type: "input", content: body, requestId } : { type: "input", content: body, requestId, whenBusy: "steer" },
           this.context
         );
         this.track(requestId, isPrompt, item, submission);
         tracked.add(item.messageId);
       } else if (this.inputs.every((input) => input.settled !== null)) {
-        await writeAttributedMessage(session.harness, { ...draftOf(item), body: item.body }, this.context);
-        await remove(this.mailbox, item);
+        bystanderItemsAwaitingWrite.push({ item, body });
       }
     }
+    await writeBystanderItemsAsOneCommit();
     await this.recordPending(session);
   }
 };
@@ -10318,11 +11152,11 @@ async function consumeRunJob(job, deps, acknowledge) {
 }
 
 // conversation/src/turn/openai-models.ts
-import { createModels } from "@earendil-works/pi-ai/models";
+import { createModels as createModels3 } from "@earendil-works/pi-ai/models";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 var DEFAULT_TURN_MODEL = { provider: "openai", modelId: "gpt-6-luna", thinkingLevel: "low" };
 function createOpenAiModels() {
-  const models = createModels();
+  const models = createModels3();
   models.setProvider(openaiProvider());
   return models;
 }
@@ -10416,16 +11250,142 @@ function defaultVendorPriceBook() {
 
 // conversation/src/lambdas/openai-key.ts
 import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
-async function resolveOpenAiApiKey(environment = process.env, reader = new SSMClient({})) {
-  if ((environment.OPENAI_API_KEY ?? "") !== "") return;
+import { GetWebIdentityTokenCommand, STSClient } from "@aws-sdk/client-sts";
+var OPENAI_API_KEY_MAXIMUM_AGE_MILLISECONDS = 5 * 60 * 1e3;
+var OPENAI_FEDERATION_AUDIENCE = "https://api.openai.com/v1";
+var OPENAI_FEDERATION_TOKEN_EXCHANGE_URL = "https://auth.openai.com/oauth/token";
+var FEDERATION_SUBJECT_TOKEN_SECONDS = 300;
+var FEDERATION_EXCHANGE_TIMEOUT_MILLISECONDS = 1e4;
+var OPENAI_FEDERATION_RENEWAL_CHECK_MILLISECONDS = 3e4;
+var TOKEN_EXCHANGE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:token-exchange";
+var JWT_SUBJECT_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:jwt";
+function defaultOpenAiFederationDependencies() {
+  const securityTokenService = new STSClient({});
+  return {
+    subjectToken: async () => {
+      const response = await securityTokenService.send(
+        new GetWebIdentityTokenCommand({
+          Audience: [OPENAI_FEDERATION_AUDIENCE],
+          SigningAlgorithm: "ES384",
+          DurationSeconds: FEDERATION_SUBJECT_TOKEN_SECONDS
+        })
+      );
+      if (!response.WebIdentityToken) throw new Error("AWS returned no web identity token.");
+      return response.WebIdentityToken;
+    },
+    fetch: (input, init) => fetch(input, init)
+  };
+}
+var RENEWAL_RETRY_PAUSE_MILLISECONDS = 3e4;
+var retryNotBeforeByEnvironment = /* @__PURE__ */ new WeakMap();
+var renewalInFlightByEnvironment = /* @__PURE__ */ new WeakMap();
+var sharedParameterReader;
+function defaultParameterReader() {
+  sharedParameterReader ??= new SSMClient({});
+  return sharedParameterReader;
+}
+var heldKeyByEnvironment = /* @__PURE__ */ new WeakMap();
+function recordHeldKey(environment, source, refreshAtMilliseconds) {
+  const previous = heldKeyByEnvironment.get(environment);
+  if (previous?.source !== source) {
+    console.log(JSON.stringify({ component: "openai-key", event: "credential_source", source }));
+  }
+  heldKeyByEnvironment.set(environment, { source, refreshAtMilliseconds });
+}
+async function readOptionalParameter(reader, name) {
+  try {
+    const response = await reader.send(new GetParameterCommand({ Name: name, WithDecryption: true }));
+    return response.Parameter?.Value ?? "";
+  } catch (error) {
+    if (error instanceof Error && error.name === "ParameterNotFound") return "";
+    throw error;
+  }
+}
+async function exchangeForAccessToken(identityProviderId, serviceAccountId, dependencies) {
+  const subjectToken = await dependencies.subjectToken();
+  const response = await dependencies.fetch(OPENAI_FEDERATION_TOKEN_EXCHANGE_URL, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      grant_type: TOKEN_EXCHANGE_GRANT_TYPE,
+      subject_token: subjectToken,
+      subject_token_type: JWT_SUBJECT_TOKEN_TYPE,
+      identity_provider_id: identityProviderId,
+      service_account_id: serviceAccountId
+    }),
+    redirect: "manual",
+    signal: AbortSignal.timeout(FEDERATION_EXCHANGE_TIMEOUT_MILLISECONDS)
+  });
+  if (!response.ok) throw new Error(`The OpenAI token exchange answered ${response.status}.`);
+  let body;
+  try {
+    body = await response.json();
+  } catch {
+    throw new Error("The OpenAI token exchange answered with something that is not JSON.");
+  }
+  if (typeof body.access_token !== "string" || body.access_token.trim() === "") {
+    throw new Error("The OpenAI token exchange returned no access token.");
+  }
+  const announcedLifetimeSeconds = typeof body.expires_in === "number" && body.expires_in > 0 ? body.expires_in : FEDERATION_SUBJECT_TOKEN_SECONDS;
+  const lifetimeSeconds = Math.min(announcedLifetimeSeconds, FEDERATION_SUBJECT_TOKEN_SECONDS);
+  return { accessToken: body.access_token, lifetimeSeconds };
+}
+async function refreshOpenAiApiKey(environment = process.env, reader = defaultParameterReader(), nowMilliseconds = Date.now(), federation = defaultOpenAiFederationDependencies) {
+  const identityProviderParameter = environment.OPENAI_IDENTITY_PROVIDER_ID_PARAMETER ?? "";
+  const serviceAccountParameter = environment.OPENAI_SERVICE_ACCOUNT_ID_PARAMETER ?? "";
+  if (identityProviderParameter !== "" && serviceAccountParameter !== "") {
+    const identityProviderId = await readOptionalParameter(reader, identityProviderParameter);
+    const serviceAccountId = await readOptionalParameter(reader, serviceAccountParameter);
+    if (identityProviderId !== "" && serviceAccountId !== "") {
+      const { accessToken, lifetimeSeconds } = await exchangeForAccessToken(identityProviderId, serviceAccountId, federation());
+      const changed2 = environment.OPENAI_API_KEY !== accessToken;
+      environment.OPENAI_API_KEY = accessToken;
+      recordHeldKey(environment, "federation", nowMilliseconds + lifetimeSeconds * 1e3 / 2);
+      return changed2;
+    }
+  }
   const parameterName = environment.OPENAI_API_KEY_PARAMETER ?? "";
-  if (parameterName === "") return;
-  const response = await reader.send(new GetParameterCommand({ Name: parameterName, WithDecryption: true }));
-  const value = response.Parameter?.Value ?? "";
+  if (parameterName === "") return false;
+  const value = await readOptionalParameter(reader, parameterName);
   if (value === "") {
     throw new Error(`The SSM parameter ${parameterName} has no value.`);
   }
+  const changed = environment.OPENAI_API_KEY !== value;
   environment.OPENAI_API_KEY = value;
+  recordHeldKey(environment, "stored_key", nowMilliseconds + OPENAI_API_KEY_MAXIMUM_AGE_MILLISECONDS);
+  return changed;
+}
+async function ensureFreshOpenAiApiKey(environment = process.env, reader = defaultParameterReader(), nowMilliseconds = Date.now(), federation = defaultOpenAiFederationDependencies) {
+  const namesCredentialSource = (environment.OPENAI_API_KEY_PARAMETER ?? "") !== "" || (environment.OPENAI_IDENTITY_PROVIDER_ID_PARAMETER ?? "") !== "";
+  if (!namesCredentialSource) return;
+  const previous = heldKeyByEnvironment.get(environment);
+  if (previous !== void 0 && nowMilliseconds < previous.refreshAtMilliseconds) return;
+  const inFlight = renewalInFlightByEnvironment.get(environment);
+  if (inFlight !== void 0) return inFlight;
+  const pausedUntil = retryNotBeforeByEnvironment.get(environment);
+  if (pausedUntil !== void 0 && nowMilliseconds < pausedUntil) {
+    if (previous === void 0) throw new Error("The model credential could not be obtained a moment ago; waiting before trying again.");
+    return;
+  }
+  const renewal = (async () => {
+    try {
+      await refreshOpenAiApiKey(environment, reader, nowMilliseconds, federation);
+      retryNotBeforeByEnvironment.delete(environment);
+    } catch (error) {
+      retryNotBeforeByEnvironment.set(environment, nowMilliseconds + RENEWAL_RETRY_PAUSE_MILLISECONDS);
+      if (previous === void 0) throw error;
+      console.log(JSON.stringify({ component: "openai-key", event: "refresh_failed_keeping_held_key", errorName: error instanceof Error ? error.name : "unknown", message: error instanceof Error ? error.message : "" }));
+    }
+  })().finally(() => renewalInFlightByEnvironment.delete(environment));
+  renewalInFlightByEnvironment.set(environment, renewal);
+  return renewal;
+}
+function keepOpenAiApiKeyFresh(environment = process.env, reader = defaultParameterReader(), federation = defaultOpenAiFederationDependencies) {
+  const timer = setInterval(() => {
+    void ensureFreshOpenAiApiKey(environment, reader, Date.now(), federation).catch(() => void 0);
+  }, OPENAI_FEDERATION_RENEWAL_CHECK_MILLISECONDS);
+  timer.unref();
+  return () => clearInterval(timer);
 }
 
 // conversation/src/http/embedded-chat-app.ts
@@ -10595,26 +11555,98 @@ async function resolvePrincipal(request, dependencies) {
   return principal;
 }
 
+// conversation/src/policy/dogwood/access-policy.ts
+var ACCESS_POLICY_SOURCE = `
+@id("participants_read_and_post")
+permit (principal, action in [Chatticus::Action::"read_channel", Chatticus::Action::"post_channel"], resource)
+when { principal in resource };
+
+@id("owners_and_participants_add_people")
+permit (principal, action == Chatticus::Action::"add_channel_person", resource)
+when { principal.role == "owner" || principal in resource };
+
+@id("never_cross_an_organization")
+forbid (principal, action, resource)
+unless { principal.organization == resource.organization };
+`;
+var ACCESS_ACTION_SCHEMA = `namespace Chatticus {
+  entity Channel { organization: String };
+  entity Actor in [Channel] { kind: String, organization: String, role: String };
+  action "read_channel" appliesTo { principal: [Actor], resource: [Channel], context: {} };
+  action "post_channel" appliesTo { principal: [Actor], resource: [Channel], context: {} };
+  action "add_channel_person" appliesTo { principal: [Actor], resource: [Channel], context: {} };
+}`;
+var RULE_IDENTIFIERS = [...ACCESS_POLICY_SOURCE.matchAll(/@id\("([^"]+)"\)/g)].map((match) => match[1]);
+var DECISIONS_BEFORE_HISTORY_RESET = 1e3;
+var sharedAuthorizer = null;
+var lastTimestampSeconds = 0;
+function authorizerForAccess() {
+  if (sharedAuthorizer !== null && sharedAuthorizer.decisionCount >= DECISIONS_BEFORE_HISTORY_RESET) {
+    sharedAuthorizer.free();
+    sharedAuthorizer = null;
+  }
+  sharedAuthorizer ??= new (loadDogwoodModule()).DogwoodAuthorizer(ACCESS_POLICY_SOURCE, ACCESS_ACTION_SCHEMA);
+  return sharedAuthorizer;
+}
+var actorOfPrincipal = (principal) => principal.userId === null ? null : { kind: "human", id: principal.userId, organization: principal.tenantId, role: principal.role ?? "none" };
+function decideActorChannelAccess(actor, channel, action, now2 = /* @__PURE__ */ new Date()) {
+  try {
+    const channelEntity = { type: "Chatticus::Channel", id: channel.channelId };
+    const takesPart = channel.participants.some((participant) => participant.kind === actor.kind && participant.actorId === actor.id);
+    const actorEntity = {
+      type: "Chatticus::Actor",
+      id: `${actor.kind}:${actor.id}`,
+      attrs: { kind: actor.kind, organization: actor.organization, role: actor.role },
+      parents: takesPart ? [channelEntity] : []
+    };
+    const timestampSeconds = Math.max(Math.floor(now2.getTime() / 1e3), lastTimestampSeconds);
+    lastTimestampSeconds = timestampSeconds;
+    const decision = authorizerForAccess().isAuthorized({
+      action: `Chatticus::Action::${action}`,
+      kind: "request",
+      timestamp: timestampSeconds,
+      principal: { type: actorEntity.type, id: actorEntity.id },
+      resource: channelEntity,
+      logged: {},
+      context: {},
+      entities: [actorEntity, { ...channelEntity, attrs: { organization: channel.tenantId } }]
+    });
+    if (decision?.allowed === true) return { allowed: true };
+    return {
+      allowed: false,
+      decidingRules: (decision?.determining_rules ?? []).flatMap((index) => RULE_IDENTIFIERS[index] ?? []),
+      unavailable: decision === void 0 || decision.errors.length > 0
+    };
+  } catch (error) {
+    console.error(JSON.stringify({ event: "access_policy_error", error: String(error) }));
+    recordOperatorPolicyUnavailableMetric();
+    return { allowed: false, decidingRules: [], unavailable: true };
+  }
+}
+function decideChannelAccess(principal, channel, action, now2 = /* @__PURE__ */ new Date()) {
+  const actor = actorOfPrincipal(principal);
+  if (actor === null) return { allowed: false, decidingRules: [], unavailable: false };
+  return decideActorChannelAccess(actor, channel, action, now2);
+}
+
 // conversation/src/http/acting-user.ts
 function assertActingUserId(principal, actingUserId) {
   if (principal.userId === null || actingUserId !== principal.userId) {
     throw new PrincipalHttpError(403, "the acting user must be the signed-in user");
   }
 }
-function assertHumanParticipantOfChannel(principal, channel) {
-  const takesPart = channel.participants.some(
-    (participant) => participant.kind === "human" && participant.actorId === principal.userId
-  );
-  if (!takesPart) {
-    throw new PrincipalHttpError(403, "the signed-in user is not a participant of this channel");
-  }
+function assertAccessPolicyAllows(principal, channel, action) {
+  const verdict = decideChannelAccess(principal, channel, action);
+  if (verdict.allowed) return;
+  if (verdict.unavailable) throw new PrincipalHttpError(503, "authorization is unavailable; try again");
+  throw new PrincipalHttpError(403, "the signed-in user is not a participant of this channel");
 }
 async function assertCallerParticipatesInChannel(principal, tenantId, channelId, deps) {
   const channel = await deps.store.getChannel(tenantId, channelId);
   if (channel === null) {
     return;
   }
-  assertHumanParticipantOfChannel(principal, channel);
+  assertAccessPolicyAllows(principal, channel, "read_channel");
 }
 
 // conversation/src/auth/integration-test.ts
@@ -10836,186 +11868,13 @@ function channelPayload(channel) {
 }
 
 // conversation/src/domain/messages.ts
-import { createHash as createHash4, randomUUID as randomUUID2 } from "node:crypto";
-
-// conversation/src/pi/message-activity.ts
-import { BACKGROUND_CONTEXT as BACKGROUND_CONTEXT5 } from "@earendil-works/chord/context";
-import { ROOT_CONVERSATION_ID as ROOT_CONVERSATION_ID4 } from "@earendil-works/pi-durable";
-var ACTIVITY_ITEM_LIMIT = 50;
-var ACTIVITY_RESPONSE_CHARACTER_BUDGET = 3e6;
-var ENTRY_PAGE_SIZE2 = 200;
-var countingItem = (omitted) => ({
-  call_id: "more",
-  tool: "more",
-  summary: `${omitted} more tool calls`,
-  arguments: {},
-  arguments_truncated: false,
-  ok: null,
-  result_summary: null,
-  output: null,
-  output_truncated: false,
-  duration_ms: null
-});
-function capActivity(items, totalCalls = items.length) {
-  if (totalCalls <= ACTIVITY_ITEM_LIMIT) return [...items];
-  const kept = ACTIVITY_ITEM_LIMIT - 1;
-  return [...items.slice(0, kept), countingItem(totalCalls - kept)];
-}
-function fitActivityBudget(activities, budget = ACTIVITY_RESPONSE_CHARACTER_BUDGET) {
-  const fitted = activities.map(() => void 0);
-  let remaining = budget;
-  for (let index = activities.length - 1; index >= 0; index -= 1) {
-    const activity = activities[index];
-    if (activity === void 0) continue;
-    const size = JSON.stringify(activity).length;
-    if (size > remaining) continue;
-    remaining -= size;
-    fitted[index] = activity;
-  }
-  return fitted;
-}
-async function readTurnActivity(storage, afterEntryId, answerEntryId, context = BACKGROUND_CONTEXT5) {
-  const newestFirst = [];
-  let cursor;
-  do {
-    const page2 = await storage.scanEntries(
-      { conversationId: ROOT_CONVERSATION_ID4, minEntryId: afterEntryId + 1, maxEntryId: answerEntryId },
-      ENTRY_PAGE_SIZE2,
-      cursor,
-      context
-    );
-    newestFirst.push(...page2.items);
-    cursor = page2.next;
-  } while (cursor !== void 0);
-  const calls = /* @__PURE__ */ new Map();
-  let totalCalls = 0;
-  for (const entry of newestFirst.reverse()) {
-    const message = entry.model?.[0];
-    if (message?.role === "assistant") {
-      for (const call of toolCallsOf(message.content)) {
-        totalCalls += 1;
-        if (calls.size >= ACTIVITY_ITEM_LIMIT) continue;
-        const fields = toolCallFields(call.name, call.id, call.arguments);
-        calls.set(call.id, {
-          id: call.id,
-          writtenBytes: fields.writtenBytes,
-          item: {
-            call_id: fields.callId,
-            tool: fields.tool,
-            summary: fields.summary,
-            arguments: fields.toolArguments,
-            arguments_truncated: fields.argumentsTruncated,
-            ok: null,
-            result_summary: null,
-            output: null,
-            output_truncated: false,
-            duration_ms: null
-          }
-        });
-      }
-    } else if (message?.role === "toolResult") {
-      const recorded = calls.get(message.toolCallId);
-      if (recorded === void 0) continue;
-      const fields = toolResultFields(
-        recorded.item.tool,
-        recorded.id,
-        textOf(message.content),
-        message.isError === true,
-        recorded.writtenBytes,
-        null
-      );
-      recorded.item.ok = fields.ok;
-      recorded.item.result_summary = fields.summary;
-      recorded.item.output = fields.output;
-      recorded.item.output_truncated = fields.outputTruncated;
-    }
-  }
-  return capActivity([...calls.values()].map((call) => call.item), totalCalls);
-}
-
-// conversation/src/pi/channel-listing.ts
-var authoritative = (candidate, current) => candidate.line.authorKind === "bot" && candidate.line.authorId === candidate.botId && current.line.authorId !== current.botId;
-async function listChannelMessages(dependencies, tenantId, channelId, botIds, afterSeq = 0) {
-  const mailboxStore = { client: dependencies.client, tableName: dependencies.messagingTableName };
-  const bySeq = /* @__PURE__ */ new Map();
-  for (const botId of botIds) {
-    const storageId = storageIdFor(tenantId, botId, channelId);
-    const storage = dependencies.openExistingStorage === void 0 ? await IndexedStorage.openExisting({
-      client: dependencies.client,
-      s3: dependencies.s3,
-      tableName: dependencies.conversationsTableName,
-      bucket: dependencies.bucket,
-      storageId,
-      commitCache: dependencies.commitCache
-    }) : await dependencies.openExistingStorage(storageId);
-    const allLines = storage === void 0 ? [] : await readLog(storage);
-    const session = storage === void 0 ? void 0 : { storage, lines: allLines };
-    const logged = storage === void 0 ? [] : allLines.filter((line) => line.seq > afterSeq).map((line) => ({ line, body: () => readEntryBody(storage, line.entryId) }));
-    for (const { line, body } of logged) {
-      const current = bySeq.get(line.seq);
-      if (current?.line !== void 0 && !authoritative({ line, botId }, { line: current.line, botId: current.botId })) continue;
-      bySeq.set(line.seq, {
-        line,
-        botId,
-        session,
-        listed: {
-          message_id: line.messageId,
-          channel_id: channelId,
-          tenant_id: tenantId,
-          seq: line.seq,
-          author_kind: line.authorKind,
-          author_id: line.authorId,
-          addressed_to_bot_id: line.addressedToBotId,
-          created_at: line.createdAt,
-          ...line.origin === void 0 ? {} : { origin: line.origin }
-        },
-        body: body().then((text3) => text3 ?? "")
-      });
-    }
-    for (const item of await list(mailboxStore, tenantId, botId, channelId, afterSeq)) {
-      if (bySeq.has(item.seq)) continue;
-      bySeq.set(item.seq, {
-        botId,
-        listed: {
-          message_id: item.messageId,
-          channel_id: channelId,
-          tenant_id: tenantId,
-          seq: item.seq,
-          author_kind: item.authorKind,
-          author_id: item.authorId,
-          addressed_to_bot_id: item.addressedToBotId,
-          created_at: item.createdAt,
-          ...item.origin === void 0 ? {} : { origin: item.origin }
-        },
-        body: Promise.resolve(item.body)
-      });
-    }
-  }
-  const ordered = [...bySeq.values()].sort((left, right) => left.listed.seq - right.listed.seq);
-  const activities = fitActivityBudget(await Promise.all(ordered.map((entry) => activityOf(entry))));
-  return Promise.all(
-    ordered.map(async (entry, index) => {
-      const activity = activities[index];
-      return { ...entry.listed, body: await entry.body, ...activity === void 0 ? {} : { activity } };
-    })
-  );
-}
-var activityOf = async (entry) => {
-  const { line, session } = entry;
-  if (line === void 0 || session === void 0) return void 0;
-  if (line.authorKind !== "bot" || line.authorId !== entry.botId) return void 0;
-  const previousAnswer = session.lines.filter((candidate) => candidate.authorKind === "bot" && candidate.authorId === entry.botId && candidate.entryId < line.entryId).reduce((newest, candidate) => Math.max(newest, candidate.entryId), 0);
-  const activity = await readTurnActivity(session.storage, previousAnswer, line.entryId);
-  return activity.length === 0 ? void 0 : activity;
-};
-
-// conversation/src/domain/messages.ts
+import { createHash as createHash5, randomUUID as randomUUID2 } from "node:crypto";
 function scopedPostIdempotencyKey(request) {
   if (request.idempotencyKey === null) return null;
-  return createHash4("sha256").update(JSON.stringify([request.tenantId, request.channelId, request.authorKind, request.authorId, request.idempotencyKey])).digest("hex");
+  return createHash5("sha256").update(JSON.stringify([request.tenantId, request.channelId, request.authorKind, request.authorId, request.idempotencyKey])).digest("hex");
 }
 function postRequestFingerprint(request) {
-  return createHash4("sha256").update(JSON.stringify([
+  return createHash5("sha256").update(JSON.stringify([
     request.tenantId,
     request.channelId,
     request.authorKind,
@@ -11028,11 +11887,9 @@ function postRequestFingerprint(request) {
 var CLOSING_POLL_ATTEMPTS = 100;
 var DEFAULT_CLOSING_POLL_MILLISECONDS = 50;
 function requireParticipant(channel, kind, actorId) {
-  for (const participant of channel.participants) {
-    if (participant.kind === kind && participant.actorId === actorId) {
-      return;
-    }
-  }
+  const verdict = decideActorChannelAccess({ kind, id: actorId, organization: channel.tenantId, role: "none" }, channel, "post_channel");
+  if (verdict.allowed) return;
+  if (verdict.unavailable) throw new Error("authorization is unavailable; try again");
   throw new ActorNotInChannelError(
     `${kind} ${pythonRepr(actorId)} is not a participant of channel ${pythonRepr(channel.channelId)}.`
   );
@@ -11147,6 +12004,7 @@ async function postMessage(deps, request) {
     createdAt: reservation?.createdAt ?? deps.clock.now(),
     ...request.origin === void 0 ? {} : { origin: request.origin }
   };
+  await deps.store.putMessage(message);
   const itemFor = (botId) => ({
     tenantId: channel.tenantId,
     botId,
@@ -11228,27 +12086,7 @@ async function postMessage(deps, request) {
 }
 async function listMessages(deps, request) {
   const channel = await requireChannelTenant(request.channelId, request.tenantId, deps);
-  const botIds = channel.participants.filter((participant) => participant.kind === "bot").map((participant) => participant.actorId);
-  const listed = await listChannelMessages(
-    deps.listing,
-    channel.tenantId,
-    channel.channelId,
-    botIds,
-    request.afterSeq ?? 0
-  );
-  return listed.map((entry) => ({
-    messageId: entry.message_id,
-    channelId: entry.channel_id,
-    tenantId: entry.tenant_id,
-    seq: entry.seq,
-    authorKind: entry.author_kind,
-    authorId: entry.author_id,
-    body: entry.body,
-    addressedToBotId: entry.addressed_to_bot_id,
-    createdAt: new Date(entry.created_at),
-    ...entry.origin === void 0 ? {} : { origin: entry.origin },
-    ...entry.activity === void 0 ? {} : { activity: entry.activity }
-  }));
+  return deps.store.listMessages(channel.tenantId, channel.channelId, request.afterSeq ?? 0);
 }
 
 // conversation/src/http/routes/messages.ts
@@ -11279,7 +12117,8 @@ function messagePayload(message) {
     addressed_to_bot_id: message.addressedToBotId,
     created_at: message.createdAt.toISOString(),
     ...message.origin === void 0 ? {} : { origin: originPayload(message.origin) },
-    ...message.activity === void 0 ? {} : { activity: message.activity }
+    ...message.activity === void 0 ? {} : { activity: message.activity },
+    ...message.deletedAt === void 0 ? {} : { deleted_at: message.deletedAt.toISOString() }
   };
 }
 function parsePostMessageBody(raw) {
@@ -11405,7 +12244,7 @@ async function readableTurn(c, deps) {
   try {
     const turn = await getTurn(deps.turns, tenantId, turnId);
     const channel = await getChannel(tenantId, turn.channelId, deps);
-    assertHumanParticipantOfChannel(principal, channel);
+    assertAccessPolicyAllows(principal, channel, "read_channel");
     return turn;
   } catch (error) {
     if (error instanceof TurnNotFoundError) {
@@ -11706,7 +12545,7 @@ function siteHostedChatResourcesFromEnvironment(environment) {
 }
 function siteHostedChatClients() {
   return {
-    dynamo: new DynamoDBClient3({}),
+    dynamo: new DynamoDBClient4({}),
     s3: new S3Client({}),
     sqs: new SQSClient({}),
     parameters: new SSMClient2({})
@@ -11781,11 +12620,9 @@ function createSiteHostedRunHandler(environment, clients = siteHostedChatClients
   const resources = siteHostedChatResourcesFromEnvironment(environment);
   let dependencies;
   const getDependencies = async () => {
+    if (resources.openAiApiKeyParameter) environment.OPENAI_API_KEY_PARAMETER = resources.openAiApiKeyParameter;
+    await ensureFreshOpenAiApiKey(environment, clients.parameters);
     if (dependencies) return dependencies;
-    if (environment.OPENAI_API_KEY === void 0 || environment.OPENAI_API_KEY === "") {
-      if (resources.openAiApiKeyParameter) environment.OPENAI_API_KEY_PARAMETER = resources.openAiApiKeyParameter;
-      await resolveOpenAiApiKey(environment, clients.parameters);
-    }
     if (!environment.OPENAI_API_KEY) throw new Error("An OpenAI API key is required by the hosted chat worker.");
     const messaging = new DynamoMessagingStore(clients.dynamo, resources.messagingTableName);
     dependencies = {
@@ -11813,17 +12650,22 @@ function createSiteHostedRunHandler(environment, clients = siteHostedChatClients
     return dependencies;
   };
   return async (event, context) => {
-    for (const record of event.Records) {
-      const shared = await getDependencies();
-      await consumeRunJob(
-        jobFrom(record),
-        {
-          ...shared,
-          runVisibility: new SqsRunVisibility(clients.sqs, resources.turnRunsQueueUrl, record.receiptHandle),
-          remainingMilliseconds: () => context.getRemainingTimeInMillis()
-        },
-        async () => void 0
-      );
+    const stopKeepingKeyFresh = keepOpenAiApiKeyFresh(environment, clients.parameters);
+    try {
+      for (const record of event.Records) {
+        const shared = await getDependencies();
+        await consumeRunJob(
+          jobFrom(record),
+          {
+            ...shared,
+            runVisibility: new SqsRunVisibility(clients.sqs, resources.turnRunsQueueUrl, record.receiptHandle),
+            remainingMilliseconds: () => context.getRemainingTimeInMillis()
+          },
+          async () => void 0
+        );
+      }
+    } finally {
+      stopKeepingKeyFresh();
     }
   };
 }

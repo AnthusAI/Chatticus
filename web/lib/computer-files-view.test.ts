@@ -168,10 +168,11 @@ describe("PanelPluginTabs", () => {
     assert.equal(nextPanelPlugin("context", "ArrowRight"), "files");
     assert.equal(nextPanelPlugin("files", "ArrowRight"), "costs");
     assert.equal(nextPanelPlugin("costs", "ArrowRight"), "board");
-    assert.equal(nextPanelPlugin("board", "ArrowRight"), "context");
-    assert.equal(nextPanelPlugin("context", "ArrowLeft"), "board");
+    assert.equal(nextPanelPlugin("board", "ArrowRight"), "policy");
+    assert.equal(nextPanelPlugin("policy", "ArrowRight"), "context");
+    assert.equal(nextPanelPlugin("context", "ArrowLeft"), "policy");
     assert.equal(nextPanelPlugin("files", "Home"), CORE_PANEL_PLUGIN_MANIFESTS[0].id);
-    assert.equal(nextPanelPlugin("context", "End"), "board");
+    assert.equal(nextPanelPlugin("context", "End"), "policy");
     assert.equal(nextPanelPlugin("context", "a"), null);
   });
 

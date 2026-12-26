@@ -15,7 +15,7 @@ import { createOpenAiModels, DEFAULT_TURN_MODEL } from "../turn/openai-models.ts
 import { SqsComputerStartQueue, SqsErasureQueue, SqsRunVisibility, SqsTurnProbeQueue, SqsTurnRunQueue } from "../turn/sqs-queues.ts";
 import type { ExecutorDeps, TurnExecutionJob } from "../turn/types.ts";
 import { replyDeliveryRecorderOrNothing } from "./channels-composition.ts";
-import { ensureFreshOpenAiApiKey } from "./openai-key.ts";
+import { ensureFreshOpenAiApiKey, keepOpenAiApiKeyFresh } from "./openai-key.ts";
 
 type SqsRecord = { readonly body: string; readonly receiptHandle: string };
 
@@ -102,6 +102,15 @@ function jobFrom(record: SqsRecord): TurnExecutionJob {
  * @param context The Lambda context, for the remaining time.
  */
 export async function handler(event: TurnRunsEvent, context: TurnRunsContext): Promise<void> {
+	const stopKeepingKeyFresh = keepOpenAiApiKeyFresh();
+	try {
+		await runRecords(event, context);
+	} finally {
+		stopKeepingKeyFresh();
+	}
+}
+
+async function runRecords(event: TurnRunsEvent, context: TurnRunsContext): Promise<void> {
 	for (const record of event.Records) {
 		const shared = await executorDeps();
 		cachedEvents ??= new EventBridgeClient({});

@@ -30,7 +30,7 @@ check_environment() {
 
 check_environment staging main
 check_environment production main
-check_environment development develop
+check_environment development develop,main
 
 if [ "$failures" -ne 0 ]; then
   exit 1

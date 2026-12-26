@@ -22,6 +22,10 @@ Feature: The host decides tool calls for a container's turn
     When the container asks the host to decide the tool "send" 11 times with the argument "recipient" set to "alex@example.com"
     Then the last answer denies the call by the rule "cap_sends_per_hour"
 
+  Scenario: A call the host refuses is written to the organization's denial log
+    When the container asks the host to decide the tool "send" 11 times with the argument "recipient" set to "alex@example.com"
+    Then the organization's denial log holds one refusal of "send" by the rule "cap_sends_per_hour"
+
   Scenario: A token that is not for this turn's owner cannot ask
     Given the container's lease runs out and the owner "owner-2" takes the turn over
     When the container asks the host to decide the tool "read_workspace" with the argument "path" set to "/workspace/notes.txt"

@@ -60,6 +60,8 @@ import {
 	getTurnCostHandler,
 	listCostRowsHandler,
 } from "./routes/costs.ts";
+import { listPolicyDenialsHandler } from "./routes/policy-denials.ts";
+import { DynamoPolicyDenialStore } from "../policy/dogwood/policy-denial-store.ts";
 import type { PolicyStore } from "../store/policy-store.ts";
 import { OpenStreamCounter, streamTurnHandler } from "./routes/turn-stream.ts";
 import { DEFAULT_STREAM_TIMING, type StreamClock, type StreamTiming, wallStreamClock } from "./stream.ts";
@@ -400,6 +402,12 @@ export function createApp(deps: AppDeps): Hono {
 		...userRoutes,
 		turns: { store: deps.turnControl, clock: deps.clock, ids: deps.ids },
 	};
+
+	const policyDenialRoutes = {
+		...userRoutes,
+		policyDenials: new DynamoPolicyDenialStore(deps.voice.ledger.client, deps.voice.ledger.tableName),
+	};
+	declareRoute(app, { method: "GET", path: "/orgs/:tenant_id/policy/denials", audience: "user" }, (c) => listPolicyDenialsHandler(c, policyDenialRoutes));
 
 	const costRoutes = {
 		...turnRoutes,

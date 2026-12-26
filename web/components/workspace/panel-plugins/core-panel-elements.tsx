@@ -13,6 +13,7 @@ import type { InspectorModel } from "@/lib/workspace-actions";
 import { ComputerFilesPanel } from "../ComputerFilesPanel";
 import { CostsPanel } from "../CostsPanel";
 import { KanbusBoardPanel } from "../KanbusBoardPanel";
+import { PolicyPanel } from "../PolicyPanel";
 import { defineReactPanelElement } from "./react-panel-element";
 
 export type CorePanelServices = {
@@ -95,6 +96,15 @@ function CostsPanelElementView(binding: PanelPluginElementBinding) {
   );
 }
 
+function PolicyPanelElementView(binding: PanelPluginElementBinding) {
+  const { activeOrg, role } = servicesOf(binding);
+  return (
+    <ScrollingPanelBody>
+      <PolicyPanel org={activeOrg} role={role} active={binding.context.active} />
+    </ScrollingPanelBody>
+  );
+}
+
 function BoardPanelElementView(binding: PanelPluginElementBinding) {
   const { activeOrg } = servicesOf(binding);
   return <KanbusBoardPanel org={activeOrg} active={binding.context.active} theme={binding.context.theme} />;
@@ -105,4 +115,5 @@ export function defineCorePanelElements(): void {
   defineReactPanelElement("chatticus-files-panel", FilesPanelElementView);
   defineReactPanelElement("chatticus-costs-panel", CostsPanelElementView);
   defineReactPanelElement("chatticus-board-panel", BoardPanelElementView);
+  defineReactPanelElement("chatticus-policy-panel", PolicyPanelElementView);
 }

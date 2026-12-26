@@ -1,0 +1,25 @@
+{
+  "id": "chatticus-d155b538-021e-4f51-abfc-7f4b71873be4",
+  "title": "Tool names like constructor or __proto__ make the operator policy throw instead of deny",
+  "description": "Found by the independent review of PR 678. contextInputOfCall reads DOGWOOD_TOOL_INPUT_FIELDS[toolName], which finds inherited object properties, so decide() throws for a tool named constructor, __proto__ or toString. It fails closed (host route answers 500, container treats it as a refusal) but the refusal is not logged or counted by the unavailable metric. Fix: Object.hasOwn in contextInputOfCall and loggedInputOfCall, with a scenario. Review comment: https://github.com/AnthusAI/Chatticus/pull/678#issuecomment-8102624195",
+  "type": "bug",
+  "status": "open",
+  "priority": 2,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-8e189109-3771-4d4d-a100-1ce850641d27",
+  "labels": [],
+  "dependencies": [],
+  "comments": [],
+  "created_at": "2026-12-26T20:32:48.094670Z",
+  "updated_at": "2026-12-26T20:32:48.095262Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-sonnet-5-5",
+    "name": "Chatticus"
+  }
+}

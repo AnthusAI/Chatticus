@@ -26,6 +26,7 @@ import { type ComputerToolCall, type ComputerToolHandoff, computerToolsExtension
 import { type OperatorPolicyLayer, type ToolGateDependencies, toolGateExtension } from "../pi/gate.ts";
 import { operatorFactsResolver } from "../policy/dogwood/operator-facts.ts";
 import { OperatorPolicyDecider } from "../policy/dogwood/operator-policy-decider.ts";
+import { DynamoPolicyDenialStore } from "../policy/dogwood/policy-denial-store.ts";
 import { DynamoPolicyHistoryStore } from "../policy/dogwood/policy-history-store.ts";
 import { botBoardToolExtensions } from "../pi/bot-board-tool.ts";
 import { taskToolExtensions } from "../pi/task-tool.ts";
@@ -373,6 +374,8 @@ class TurnAttempt {
 			turnId: this.job.turnId,
 			now: () => this.deps.turns.clock.now(),
 			newEventIdentifier: () => this.deps.turns.ids.next(),
+			denials: new DynamoPolicyDenialStore(this.deps.client, this.deps.messagingTableName),
+			newDenialIdentifier: () => this.deps.turns.ids.next(),
 			resolveFacts: operatorFactsResolver(this.deps.messaging, {
 				tenantId: this.job.tenantId,
 				turnId: this.job.turnId,

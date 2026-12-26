@@ -204,6 +204,11 @@ var ActorNotInChannelError = class extends DomainError {
     super("actor_not_in_channel", message);
   }
 };
+var MessageBodyTooLargeError = class extends DomainError {
+  constructor(message) {
+    super("message_body_too_large", message);
+  }
+};
 var IdempotencyKeyReuseError = class extends DomainError {
   constructor(message) {
     super("idempotency_key_reused", message);
@@ -354,6 +359,9 @@ function statusFor(error) {
   if (error instanceof IdempotencyKeyReuseError) {
     return 409;
   }
+  if (error instanceof MessageBodyTooLargeError) {
+    return 413;
+  }
   if (error instanceof IdempotencyReservationBusyError) {
     return 409;
   }
@@ -406,15 +414,15 @@ var Decimal = class _Decimal {
     this.units = units;
     this.scale = scale;
   }
-  static parse(text2) {
-    const match = DECIMAL_PATTERN.exec(text2.trim());
+  static parse(text) {
+    const match = DECIMAL_PATTERN.exec(text.trim());
     if (match === null) {
-      throw new Error(`Not a decimal number: ${JSON.stringify(text2)}`);
+      throw new Error(`Not a decimal number: ${JSON.stringify(text)}`);
     }
     const [, sign, whole = "", fraction = "", exponentText] = match;
     const digits = `${whole}${fraction}`;
     if (digits.length === 0) {
-      throw new Error(`Not a decimal number: ${JSON.stringify(text2)}`);
+      throw new Error(`Not a decimal number: ${JSON.stringify(text)}`);
     }
     let units = BigInt(digits);
     let scale = fraction.length - (exponentText === void 0 ? 0 : Number(exponentText));
@@ -550,8 +558,8 @@ async function createChannel(tenantId, userId, botIds, options, deps) {
       throw new InvalidChannelIdentityError("A direct channel requires exactly one bot and no name.");
     }
   } else if (kind === "named") {
-    if (uniqueBotIds.length < 2 || !normalizedName) {
-      throw new InvalidChannelIdentityError("A named channel requires a name and at least two bots.");
+    if (!normalizedName) {
+      throw new InvalidChannelIdentityError("A named channel requires a name.");
     }
   } else {
     throw new InvalidChannelIdentityError(`Unknown channel kind ${pythonRepr(String(kind))}.`);
@@ -629,26 +637,143 @@ async function requireChannelTenant(channelId, tenantId, deps) {
   throw new ChannelNotFoundError(`Channel ${pythonRepr(channelId)} does not exist.`);
 }
 
+// conversation/src/policy/dogwood/dogwood-module.ts
+import { createRequire } from "node:module";
+var loadedModule = null;
+var moduleTrapped = false;
+function loadDogwoodModule() {
+  if (moduleTrapped) throw new Error("The Dogwood module trapped earlier in this process and is no longer usable.");
+  loadedModule ??= createRequire(import.meta.url)("@aws/dogwood-wasm");
+  return loadedModule;
+}
+
+// conversation/src/observability/embedded-metric.ts
+var CLOUDWATCH_NAMESPACE_PREFIX = "Chatticus";
+function metricNamespaceOfCurrentEnvironment() {
+  return `${CLOUDWATCH_NAMESPACE_PREFIX}/${process.env.CHATTICUS_ENVIRONMENT || "local"}`;
+}
+function writeEmbeddedMetric(request) {
+  const dimensions = request.dimensions ?? {};
+  try {
+    console.log(
+      JSON.stringify({
+        _aws: {
+          Timestamp: Date.now(),
+          CloudWatchMetrics: [
+            {
+              Namespace: metricNamespaceOfCurrentEnvironment(),
+              Dimensions: [Object.keys(dimensions)],
+              Metrics: [{ Name: request.metricName, Unit: request.metricUnit }]
+            }
+          ]
+        },
+        ...dimensions,
+        ...request.properties ?? {},
+        [request.metricName]: request.metricValue
+      })
+    );
+  } catch {
+    return;
+  }
+}
+
+// conversation/src/turn/turn-outcome-metric.ts
+function recordOperatorPolicyUnavailableMetric() {
+  writeEmbeddedMetric({ metricName: "OperatorPolicyUnavailable", metricValue: 1, metricUnit: "Count" });
+}
+
+// conversation/src/policy/dogwood/access-policy.ts
+var ACCESS_POLICY_SOURCE = `
+@id("participants_read_and_post")
+permit (principal, action in [Chatticus::Action::"read_channel", Chatticus::Action::"post_channel"], resource)
+when { principal in resource };
+
+@id("owners_and_participants_add_people")
+permit (principal, action == Chatticus::Action::"add_channel_person", resource)
+when { principal.role == "owner" || principal in resource };
+
+@id("never_cross_an_organization")
+forbid (principal, action, resource)
+unless { principal.organization == resource.organization };
+`;
+var ACCESS_ACTION_SCHEMA = `namespace Chatticus {
+  entity Channel { organization: String };
+  entity Actor in [Channel] { kind: String, organization: String, role: String };
+  action "read_channel" appliesTo { principal: [Actor], resource: [Channel], context: {} };
+  action "post_channel" appliesTo { principal: [Actor], resource: [Channel], context: {} };
+  action "add_channel_person" appliesTo { principal: [Actor], resource: [Channel], context: {} };
+}`;
+var RULE_IDENTIFIERS = [...ACCESS_POLICY_SOURCE.matchAll(/@id\("([^"]+)"\)/g)].map((match) => match[1]);
+var DECISIONS_BEFORE_HISTORY_RESET = 1e3;
+var sharedAuthorizer = null;
+var lastTimestampSeconds = 0;
+function authorizerForAccess() {
+  if (sharedAuthorizer !== null && sharedAuthorizer.decisionCount >= DECISIONS_BEFORE_HISTORY_RESET) {
+    sharedAuthorizer.free();
+    sharedAuthorizer = null;
+  }
+  sharedAuthorizer ??= new (loadDogwoodModule()).DogwoodAuthorizer(ACCESS_POLICY_SOURCE, ACCESS_ACTION_SCHEMA);
+  return sharedAuthorizer;
+}
+var actorOfPrincipal = (principal) => principal.userId === null ? null : { kind: "human", id: principal.userId, organization: principal.tenantId, role: principal.role ?? "none" };
+function decideActorChannelAccess(actor, channel, action, now = /* @__PURE__ */ new Date()) {
+  try {
+    const channelEntity = { type: "Chatticus::Channel", id: channel.channelId };
+    const takesPart = channel.participants.some((participant) => participant.kind === actor.kind && participant.actorId === actor.id);
+    const actorEntity = {
+      type: "Chatticus::Actor",
+      id: `${actor.kind}:${actor.id}`,
+      attrs: { kind: actor.kind, organization: actor.organization, role: actor.role },
+      parents: takesPart ? [channelEntity] : []
+    };
+    const timestampSeconds = Math.max(Math.floor(now.getTime() / 1e3), lastTimestampSeconds);
+    lastTimestampSeconds = timestampSeconds;
+    const decision = authorizerForAccess().isAuthorized({
+      action: `Chatticus::Action::${action}`,
+      kind: "request",
+      timestamp: timestampSeconds,
+      principal: { type: actorEntity.type, id: actorEntity.id },
+      resource: channelEntity,
+      logged: {},
+      context: {},
+      entities: [actorEntity, { ...channelEntity, attrs: { organization: channel.tenantId } }]
+    });
+    if (decision?.allowed === true) return { allowed: true };
+    return {
+      allowed: false,
+      decidingRules: (decision?.determining_rules ?? []).flatMap((index) => RULE_IDENTIFIERS[index] ?? []),
+      unavailable: decision === void 0 || decision.errors.length > 0
+    };
+  } catch (error) {
+    console.error(JSON.stringify({ event: "access_policy_error", error: String(error) }));
+    recordOperatorPolicyUnavailableMetric();
+    return { allowed: false, decidingRules: [], unavailable: true };
+  }
+}
+function decideChannelAccess(principal, channel, action, now = /* @__PURE__ */ new Date()) {
+  const actor = actorOfPrincipal(principal);
+  if (actor === null) return { allowed: false, decidingRules: [], unavailable: false };
+  return decideActorChannelAccess(actor, channel, action, now);
+}
+
 // conversation/src/http/acting-user.ts
 function assertActingUserId(principal, actingUserId) {
   if (principal.userId === null || actingUserId !== principal.userId) {
     throw new PrincipalHttpError(403, "the acting user must be the signed-in user");
   }
 }
-function assertHumanParticipantOfChannel(principal, channel) {
-  const takesPart = channel.participants.some(
-    (participant) => participant.kind === "human" && participant.actorId === principal.userId
-  );
-  if (!takesPart) {
-    throw new PrincipalHttpError(403, "the signed-in user is not a participant of this channel");
-  }
+function assertAccessPolicyAllows(principal, channel, action) {
+  const verdict = decideChannelAccess(principal, channel, action);
+  if (verdict.allowed) return;
+  if (verdict.unavailable) throw new PrincipalHttpError(503, "authorization is unavailable; try again");
+  throw new PrincipalHttpError(403, "the signed-in user is not a participant of this channel");
 }
 async function assertCallerParticipatesInChannel(principal, tenantId, channelId, deps) {
   const channel = await deps.store.getChannel(tenantId, channelId);
   if (channel === null) {
     return;
   }
-  assertHumanParticipantOfChannel(principal, channel);
+  assertAccessPolicyAllows(principal, channel, "read_channel");
 }
 
 // conversation/src/auth/integration-test.ts
@@ -897,1251 +1022,24 @@ function channelPayload(channel) {
 }
 
 // conversation/src/domain/messages.ts
-import { createHash as createHash4, randomUUID as randomUUID2 } from "node:crypto";
+import { createHash as createHash3, randomUUID } from "node:crypto";
 
-// conversation/src/storage/indexed-storage.ts
-import { randomUUID } from "node:crypto";
-import {
-  BatchGetItemCommand,
-  GetItemCommand as GetItemCommand2,
-  PutItemCommand,
-  QueryCommand as QueryCommand2,
-  TransactWriteItemsCommand,
-  UpdateItemCommand as UpdateItemCommand2
-} from "@aws-sdk/client-dynamodb";
-import { DeleteObjectCommand, GetObjectCommand as GetObjectCommand2, PutObjectCommand as PutObjectCommand2 } from "@aws-sdk/client-s3";
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { applyImmutableBatches } from "@earendil-works/chord/delta";
-import {
-  StorageRejected
-} from "@earendil-works/pi-durable";
-
-// conversation/src/storage/storage-support.ts
-import { createHash as createHash3 } from "node:crypto";
-var TRANSACTION_ITEM_LIMIT = 100;
-var TRANSACTION_ATTEMPTS = 4;
-var RETRYABLE_ERRORS = /* @__PURE__ */ new Set([
-  "ThrottlingException",
-  "ProvisionedThroughputExceededException",
-  "RequestLimitExceeded",
-  "InternalServerError",
-  "ServiceUnavailable",
-  "TransactionInProgressException",
-  "TimeoutError",
-  "ECONNRESET",
-  "ETIMEDOUT",
-  "EPIPE"
-]);
-var TRANSIENT_CANCELLATIONS = /* @__PURE__ */ new Set(["TransactionConflict", "ThrottlingError", "ProvisionedThroughputExceeded"]);
-var backoff = (attempt) => new Promise((resolve) => setTimeout(resolve, Math.min(1e3, 25 * 2 ** attempt) * (0.5 + Math.random())));
-var OwnershipLost = class extends Error {
-  constructor(message, options) {
-    super(message, options);
-    this.name = "OwnershipLost";
-  }
-};
-var CommitOutcomeUnknown = class extends OwnershipLost {
-  constructor(message, options) {
-    super(message, options);
-    this.name = "CommitOutcomeUnknown";
-  }
-};
-var storageIdFor = (tenantId, botId, channelId) => `${tenantId}#${botId}#${channelId}`;
-var commitKey = (storageId, seq, fence) => `conversations/${encodeURIComponent(storageId)}/commits/${String(seq).padStart(12, "0")}-${String(fence).padStart(8, "0")}.json`;
-var parseCommitKey = (key) => {
-  const match = /\/commits\/(\d{12})-(\d{8})\.json$/.exec(key);
-  return match === null ? void 0 : { seq: Number(match[1]), fence: Number(match[2]) };
-};
-var snapshotPrefix = (storageId) => `conversations/${encodeURIComponent(storageId)}/snapshots/`;
-var snapshotKey = (storageId, seq, fence) => `${snapshotPrefix(storageId)}${String(seq).padStart(12, "0")}-${String(fence).padStart(8, "0")}.json`;
-var pad = (value) => String(value).padStart(16, "0");
-var digest = (value) => createHash3("sha256").update(value).digest("base64url");
-var parse = (text2) => JSON.parse(text2);
-var encode = (value) => JSON.stringify(value);
-var scopeKey = (scope) => {
-  switch (scope.kind) {
-    case "session":
-      return encode(["session"]);
-    case "conversation":
-      return encode(["conversation", scope.conversationId]);
-    case "task":
-      return encode(["task", scope.taskId]);
-  }
-};
-var addressKey = (address) => encode([address.kind, scopeKey(address.scope), address.key === void 0 ? ["singleton"] : ["family", address.key]]);
-var recordAddressKey = (record) => addressKey({ kind: record.kind, scope: record.scope, key: record.key });
-var isAliveAt = (record, at) => {
-  if (at === "current") return record.retiredAt === void 0;
-  return record.createdAt <= at && (record.retiredAt === void 0 || at < record.retiredAt);
-};
-var isCurrentOnly = (record) => record.scope.kind !== "conversation" || record.history === "latest";
-var cursorAfter = (cursor) => {
-  const after = cursor?.after;
-  if (after === void 0) return void 0;
-  if (typeof after !== "number" || !Number.isSafeInteger(after)) throw new TypeError("Invalid storage cursor");
-  return after;
-};
-var page = (values, limit) => {
-  const items = values.slice(0, limit);
-  if (values.length <= limit) return { items };
-  return { items, next: { after: items.at(-1).id } };
-};
-var text = (item, name) => item[name]?.S;
-var number = (item, name) => item[name]?.N === void 0 ? void 0 : Number(item[name].N);
-
-// conversation/src/storage/snapshot-object.ts
-import {
-  GetItemCommand,
-  QueryCommand,
-  UpdateItemCommand
-} from "@aws-sdk/client-dynamodb";
-import { GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
-var SNAPSHOT_FORMAT = 1;
-var SNAPSHOT_FETCH_CONCURRENCY = 16;
-var commitSuffix = (seq, fence) => `${String(seq).padStart(12, "0")}-${String(fence).padStart(8, "0")}`;
-async function readSnapshotReference(client, tableName, storageId) {
-  const response = await client.send(
-    new GetItemCommand({
-      TableName: tableName,
-      Key: { pk: { S: `PI#${storageId}` }, sk: { S: "SNAPSHOT" } },
-      ConsistentRead: true
-    })
-  );
-  return response.Item === void 0 ? void 0 : { seq: number(response.Item, "seq"), fence: number(response.Item, "fence") };
-}
-async function readSnapshotObject(s3, bucket, storageId, reference) {
-  const response = await s3.send(
-    new GetObjectCommand({ Bucket: bucket, Key: snapshotKey(storageId, reference.seq, reference.fence) })
-  );
-  const snapshot = parse(await response.Body.transformToString());
-  if (snapshot.format !== SNAPSHOT_FORMAT) throw new Error(`Unknown snapshot format ${String(snapshot.format)}`);
-  return snapshot;
-}
-function unpackCommitObject(storageId, suffix, packed) {
-  const parts = parseCommitKey(`/commits/${suffix}.json`);
-  if (parts === void 0) throw new Error(`Malformed snapshot commit suffix ${suffix} for ${storageId}`);
-  const writes = [];
-  for (const [position, write] of Object.entries(packed)) writes[Number(position)] = write;
-  return { seq: parts.seq, fence: parts.fence, token: "", writes };
-}
-async function queryAll(client, tableName, storageId, prefix, projection) {
-  const items = [];
-  let startKey;
-  do {
-    const response = await client.send(
-      new QueryCommand({
-        TableName: tableName,
-        ConsistentRead: true,
-        KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
-        ExpressionAttributeValues: { ":pk": { S: `PI#${storageId}` }, ":prefix": { S: prefix } },
-        ProjectionExpression: projection,
-        ExclusiveStartKey: startKey
-      })
-    );
-    items.push(...response.Items ?? []);
-    startKey = response.LastEvaluatedKey;
-  } while (startKey !== void 0);
-  return items;
-}
-async function referencedPointers(dependencies, storageId, throughSeq) {
-  const pointers = [];
-  const asPointer = (item) => ({
-    seq: number(item, "c"),
-    fence: number(item, "f"),
-    position: number(item, "p")
-  });
-  const records = await queryAll(dependencies.client, dependencies.tableName, storageId, "R#", "t, c, f, p");
-  for (const item of records) {
-    const kind = text(item, "t");
-    if (kind !== "entry" && kind !== "task" && kind !== "submission") continue;
-    if (number(item, "c") > throughSeq) continue;
-    pointers.push(asPointer(item));
-  }
-  const revisions = await queryAll(dependencies.client, dependencies.tableName, storageId, "V#", "sk, b, c, f, p");
-  const byDocument = /* @__PURE__ */ new Map();
-  for (const item of revisions) {
-    if (number(item, "c") > throughSeq) continue;
-    const document = text(item, "sk").split("#")[1];
-    const list2 = byDocument.get(document) ?? [];
-    list2.push(item);
-    byDocument.set(document, list2);
-  }
-  for (const list2 of byDocument.values()) {
-    let newestBase = list2.length - 1;
-    while (newestBase > 0 && number(list2[newestBase], "b") !== 1) newestBase--;
-    for (const item of list2.slice(newestBase)) pointers.push(asPointer(item));
-  }
-  return pointers;
-}
-async function mapWithConcurrency(values, limit, work) {
-  const results = new Array(values.length);
-  let next = 0;
-  const lane = async () => {
-    while (next < values.length) {
-      const index = next++;
-      results[index] = await work(values[index]);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, values.length) }, lane));
-  return results;
-}
-async function writeSnapshotObject(dependencies, storageId) {
-  const { client, s3, tableName, bucket } = dependencies;
-  const fence = dependencies.fence ?? 0;
-  const metaResponse = await client.send(
-    new GetItemCommand({
-      TableName: tableName,
-      Key: { pk: { S: `PI#${storageId}` }, sk: { S: "META" } },
-      ConsistentRead: true
-    })
-  );
-  const throughSeq = metaResponse.Item === void 0 ? 0 : number(metaResponse.Item, "seq");
-  const previous = await readSnapshotReference(client, tableName, storageId);
-  if (throughSeq === 0 || previous !== void 0 && previous.seq >= throughSeq) {
-    return { seq: previous?.seq ?? 0, written: false, commits: 0 };
-  }
-  const pointers = await referencedPointers(dependencies, storageId, throughSeq);
-  const positionsByCommit = /* @__PURE__ */ new Map();
-  for (const pointer of pointers) {
-    const suffix = commitSuffix(pointer.seq, pointer.fence);
-    const positions = positionsByCommit.get(suffix) ?? /* @__PURE__ */ new Set();
-    positions.add(pointer.position);
-    positionsByCommit.set(suffix, positions);
-  }
-  const earlier = previous === void 0 ? void 0 : await readSnapshotObject(s3, bucket, storageId, previous);
-  const readCommitObject = dependencies.readCommitObject ?? (async (key) => {
-    const response = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
-    return parse(await response.Body.transformToString());
-  });
-  const packed = await mapWithConcurrency([...positionsByCommit], SNAPSHOT_FETCH_CONCURRENCY, async ([suffix, positions]) => {
-    const writes = {};
-    const carried = earlier?.commits[suffix];
-    const parts = parseCommitKey(`/commits/${suffix}.json`);
-    const object = carried === void 0 ? await readCommitObject(commitKey(storageId, parts.seq, parts.fence)) : void 0;
-    for (const position of positions) {
-      const write = carried?.[String(position)] ?? object?.writes[position];
-      if (write === void 0) throw new Error(`Commit ${suffix} of ${storageId} has no write at position ${position}`);
-      writes[String(position)] = write;
-    }
-    return [suffix, writes];
-  });
-  const snapshot = {
-    format: SNAPSHOT_FORMAT,
-    seq: throughSeq,
-    fence,
-    commits: Object.fromEntries(packed)
-  };
-  try {
-    await s3.send(
-      new PutObjectCommand({
-        Bucket: bucket,
-        Key: snapshotKey(storageId, throughSeq, fence),
-        Body: encode(snapshot),
-        ContentType: "application/json",
-        IfNoneMatch: "*"
-      })
-    );
-  } catch (error) {
-    const status = error.$metadata?.httpStatusCode;
-    if (status !== 412) throw error;
-  }
-  try {
-    await client.send(
-      new UpdateItemCommand({
-        TableName: tableName,
-        Key: { pk: { S: `PI#${storageId}` }, sk: { S: "SNAPSHOT" } },
-        UpdateExpression: "SET seq = :seq, fence = :fence",
-        ConditionExpression: "attribute_not_exists(seq) OR seq < :seq",
-        ExpressionAttributeValues: { ":seq": { N: String(throughSeq) }, ":fence": { N: String(fence) } }
-      })
-    );
-  } catch (error) {
-    if (error.name === "ConditionalCheckFailedException") {
-      const newest = await readSnapshotReference(client, tableName, storageId);
-      return { seq: newest?.seq ?? throughSeq, written: false, commits: 0 };
-    }
-    throw error;
-  }
-  return { seq: throughSeq, written: true, commits: packed.length };
-}
-
-// conversation/src/storage/indexed-storage.ts
-var REVISION_PAGE_SIZE = 32;
-var IndexedStorage = class _IndexedStorage {
-  client;
-  s3;
-  tableName;
-  bucket;
-  storageId;
-  pk;
-  fence;
-  commits;
-  snapshotPolicy;
-  seq = 0;
-  nextId = 2;
-  closed = false;
-  snapshotReference;
-  snapshotLoading;
-  constructor(options) {
-    this.client = options.client;
-    this.s3 = options.s3;
-    this.tableName = options.tableName;
-    this.bucket = options.bucket;
-    this.storageId = options.storageId;
-    this.pk = `PI#${options.storageId}`;
-    this.fence = options.fence;
-    this.commits = options.commitCache ?? /* @__PURE__ */ new Map();
-    this.snapshotPolicy = options.snapshotPolicy ?? {};
-  }
-  /**
-   * Open (and on first use create) one storage and load its commit sequence and ID high-water mark.
-   *
-   * @param options Storage options.
-   * @returns The open storage.
-   */
-  static async open(options) {
-    const storage = new _IndexedStorage(options);
-    await storage.load();
-    return storage;
-  }
-  /**
-   * Raise the partition's owner fence. An owner may claim its own fence again; a strictly newer fence held by
-   * another owner throws `OwnershipLost`.
-   *
-   * @param options Client, table, partition, and the new fence.
-   */
-  static async claimOwnership(options) {
-    try {
-      await options.client.send(
-        new UpdateItemCommand2({
-          TableName: options.tableName,
-          Key: { pk: { S: `PI#${options.storageId}` }, sk: { S: "OWNER" } },
-          UpdateExpression: "SET fence = :fence",
-          ConditionExpression: "attribute_not_exists(fence) OR fence <= :fence",
-          ExpressionAttributeValues: { ":fence": { N: String(options.fence) } }
-        })
-      );
-    } catch (error) {
-      if (error.name === "ConditionalCheckFailedException") {
-        throw new OwnershipLost("Owner fence moved: a newer owner holds this storage", { cause: error });
-      }
-      throw error;
-    }
-  }
-  /**
-   * Allocate the next owner fence for a partition: one `UpdateItem` on its OWNER item that adds one to the current
-   * fence (starting from 0). It is called after the turn has been claimed, so a duplicate delivery cannot raise the
-   * fence under a live owner, and it fences out any earlier owner.
-   *
-   * @param client DynamoDB client.
-   * @param tableName Pi session table.
-   * @param storageId Partition identity, `tenant#bot#channel`.
-   * @returns The newly allocated fence.
-   */
-  static async allocateFence(client, tableName, storageId) {
-    const result = await client.send(
-      new UpdateItemCommand2({
-        TableName: tableName,
-        Key: { pk: { S: `PI#${storageId}` }, sk: { S: "OWNER" } },
-        UpdateExpression: "SET fence = if_not_exists(fence, :zero) + :one",
-        ExpressionAttributeValues: { ":zero": { N: "0" }, ":one": { N: "1" } },
-        ReturnValues: "UPDATED_NEW"
-      })
-    );
-    const allocated = result.Attributes?.fence?.N;
-    if (allocated === void 0) throw new Error(`Fence allocation returned no fence for ${storageId}`);
-    return Number(allocated);
-  }
-  /**
-   * Open a storage that must already exist, without writing anything. A reader that holds no write permission uses
-   * this: a session nobody has created yet is simply absent, which is not an error and must not create it.
-   *
-   * @param options Storage options.
-   * @returns The open storage, or `undefined` when no session exists for the storage identity.
-   */
-  static async openExisting(options) {
-    const storage = new _IndexedStorage(options);
-    return await storage.loadExisting() ? storage : void 0;
-  }
-  async loadExisting() {
-    const [meta, snapshotReference] = await Promise.all([
-      this.getItem("META"),
-      readSnapshotReference(this.client, this.tableName, this.storageId)
-    ]);
-    if (meta === void 0) return false;
-    this.snapshotReference = snapshotReference;
-    this.seq = number(meta, "seq");
-    this.nextId = number(meta, "nextId");
-    return true;
-  }
-  async load() {
-    if (await this.loadExisting()) return;
-    try {
-      await this.client.send(
-        new PutItemCommand({
-          TableName: this.tableName,
-          Item: { pk: { S: this.pk }, sk: { S: "META" }, seq: { N: "0" }, nextId: { N: "2" } },
-          ConditionExpression: "attribute_not_exists(pk)"
-        })
-      );
-    } catch (error) {
-      if (error.name !== "ConditionalCheckFailedException") throw error;
-      await this.load();
-    }
-  }
-  async commit(writes, _context) {
-    this.assertOpen();
-    const seq = this.seq + 1;
-    const fence = this.fence ?? 0;
-    let objectWritten = false;
-    const key = commitKey(this.storageId, seq, fence);
-    try {
-      const detached = parse(encode(writes));
-      const resolved = await this.resolveDocumentCopies(detached);
-      this.checkBatchIds(resolved);
-      const actions = this.prepareDocumentActions(resolved);
-      const existingDocuments = await this.checkDocumentActions(actions);
-      const token = randomUUID();
-      const plan = this.planTransaction(resolved, actions, existingDocuments, seq, fence, token);
-      if (plan.items.length > TRANSACTION_ITEM_LIMIT) {
-        throw new StorageRejected(
-          `Commit needs ${plan.items.length} transaction items; DynamoDB allows ${TRANSACTION_ITEM_LIMIT}`
-        );
-      }
-      const object = { seq, fence, token, writes: resolved };
-      const body = encode(object);
-      await this.putCommitObject(key, seq, body, token);
-      objectWritten = true;
-      await this.transact(plan.items, token);
-      this.commits.set(key, Promise.resolve(parse(body)));
-      this.seq = seq;
-      this.nextId = Math.max(this.nextId, plan.highestId + 1);
-      await this.snapshotIfDue(false);
-      return seq;
-    } catch (error) {
-      const outcomeUnknown = error instanceof CommitOutcomeUnknown;
-      if (objectWritten && !outcomeUnknown && (error instanceof StorageRejected || error instanceof OwnershipLost)) {
-        await this.deleteOrphan(key);
-      }
-      throw error;
-    }
-  }
-  /**
-   * Write the commit object without ever overwriting a key. A key is only ever written by this owner (its fence is
-   * in the key), so an existing object is either this commit's own earlier attempt (same token: keep it) or this
-   * owner's orphan from a commit whose transaction failed (replace it, but only after reading META and finding that
-   * the sequence is not committed: an object at or below META.seq is committed data and is never deleted). A 409
-   * ConditionalRequestConflict means a concurrent write to the same key is still in flight, which with the fence in
-   * the key can only be this owner's own earlier attempt; it is transient, so it is retried with backoff and the
-   * next attempt resolves to a 412 with the same token or a successful write.
-   */
-  async putCommitObject(key, seq, body, token) {
-    for (let attempt = 1; ; attempt++) {
-      try {
-        await this.s3.send(
-          new PutObjectCommand2({
-            Bucket: this.bucket,
-            Key: key,
-            Body: body,
-            ContentType: "application/json",
-            IfNoneMatch: "*"
-          })
-        );
-        return;
-      } catch (error) {
-        const status = error.$metadata?.httpStatusCode;
-        if (status === 412 && attempt < 3) {
-          const existing = await this.fetchCommit(key, false);
-          if (existing.token === token) return;
-          const meta = await this.getItem("META");
-          const committedSeq = meta === void 0 ? 0 : number(meta, "seq");
-          if (committedSeq >= seq) {
-            throw new OwnershipLost(`Object ${key} belongs to an already committed sequence; refusing to replace it`, {
-              cause: error
-            });
-          }
-          await this.deleteOrphan(key);
-          continue;
-        }
-        if (status === 409 && attempt < TRANSACTION_ATTEMPTS) {
-          await backoff(attempt);
-          continue;
-        }
-        if (RETRYABLE_ERRORS.has(error.name) && attempt < TRANSACTION_ATTEMPTS) {
-          await backoff(attempt);
-          continue;
-        }
-        throw error;
-      }
-    }
-  }
-  async deleteOrphan(key) {
-    try {
-      await this.s3.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key }));
-    } catch (error) {
-      process.stderr.write(`[indexed-storage] orphan ${key} left for the sweeper: ${error.message}
-`);
-    }
-  }
-  /**
-   * Send the index transaction, retrying transient failures with the same `ClientRequestToken`, which is also
-   * written to `META` so a lost response can be resolved by reading `META` and comparing tokens.
-   */
-  async transact(entries, token) {
-    for (let attempt = 1; ; attempt++) {
-      try {
-        await this.client.send(
-          new TransactWriteItemsCommand({
-            TransactItems: entries.map((entry) => entry.request),
-            ClientRequestToken: token
-          })
-        );
-        return attempt;
-      } catch (error) {
-        const name = error.name;
-        const code = error.code;
-        if (name !== "TransactionCanceledException") {
-          const retryable = RETRYABLE_ERRORS.has(name) || code !== void 0 && RETRYABLE_ERRORS.has(code);
-          if (retryable && attempt < TRANSACTION_ATTEMPTS) {
-            await backoff(attempt);
-            continue;
-          }
-          const state = await this.committedWithToken(token);
-          if (state === "committed") return attempt;
-          if (state === "unknown") {
-            throw new CommitOutcomeUnknown("Commit outcome unknown: the response was lost and the check failed", {
-              cause: error
-            });
-          }
-          throw error;
-        }
-        const reasons = error.CancellationReasons ?? [];
-        const conditionFailures = entries.filter((_, index) => reasons[index]?.Code === "ConditionalCheckFailed");
-        if (conditionFailures.some((entry) => entry.role === "owner")) {
-          throw new OwnershipLost("Owner fence moved: this owner is stale", { cause: error });
-        }
-        if (conditionFailures.some((entry) => entry.role === "meta")) {
-          const state = await this.committedWithToken(token);
-          if (state === "committed") return attempt;
-          if (state === "unknown") {
-            throw new CommitOutcomeUnknown("Commit outcome unknown: the sequence check failed and the token read failed", {
-              cause: error
-            });
-          }
-          throw new OwnershipLost("Commit sequence moved: another owner committed to this storage", {
-            cause: error
-          });
-        }
-        const recordFailure = conditionFailures.find((entry) => entry.role === "record" && entry.id !== void 0);
-        if (recordFailure !== void 0) {
-          const existing = await this.getItem(`R#${pad(recordFailure.id)}`);
-          const table = existing === void 0 ? "another record" : text(existing, "t");
-          throw new StorageRejected(`ID ${recordFailure.id} already belongs to ${table}`, { cause: error });
-        }
-        const transient = reasons.some((reason) => reason.Code !== void 0 && TRANSIENT_CANCELLATIONS.has(reason.Code));
-        if (transient && attempt < TRANSACTION_ATTEMPTS) {
-          await backoff(attempt);
-          continue;
-        }
-        if (transient) {
-          throw new OwnershipLost(`Transaction kept conflicting after ${attempt} attempts`, { cause: error });
-        }
-        throw new StorageRejected(`Transaction was cancelled: ${error.message}`, { cause: error });
-      }
-    }
-  }
-  async committedWithToken(token) {
-    try {
-      const meta = await this.getItem("META");
-      return meta !== void 0 && text(meta, "token") === token ? "committed" : "not-committed";
-    } catch {
-      return "unknown";
-    }
-  }
-  planTransaction(writes, actions, existingDocuments, seq, fence, token) {
-    const items = [];
-    let highestId = 0;
-    const lastRecordWrite = /* @__PURE__ */ new Map();
-    writes.forEach((write, position) => {
-      if (write.type === "conversation" || write.type === "entry" || write.type === "task" || write.type === "submission") {
-        lastRecordWrite.set(write.value.id, { write, position });
-      }
-    });
-    const pointer = (position) => ({
-      c: { N: String(seq) },
-      f: { N: String(fence) },
-      p: { N: String(position) }
-    });
-    for (const { write, position } of lastRecordWrite.values()) {
-      highestId = Math.max(highestId, write.value.id);
-      const once = write.type === "conversation" || write.type === "entry";
-      items.push(
-        this.planned("record", write.value.id, {
-          Put: {
-            TableName: this.tableName,
-            Item: { ...this.recordItem(write), ...pointer(position) },
-            ConditionExpression: once ? "attribute_not_exists(pk)" : "attribute_not_exists(pk) OR t = :t",
-            ...once ? {} : { ExpressionAttributeValues: { ":t": { S: write.type } } }
-          }
-        })
-      );
-    }
-    for (const [id, action] of actions) {
-      highestId = Math.max(highestId, id);
-      const existing = existingDocuments.get(id);
-      const baseRecord = action.create !== void 0 ? { ...action.create, createdAt: seq } : existing.record;
-      const record = action.retire ? { ...baseRecord, retiredAt: seq } : baseRecord;
-      const currentOnly = isCurrentOnly(record);
-      const writesRevision = action.content !== void 0 && !(action.retire && currentOnly);
-      const item = {
-        pk: { S: this.pk },
-        sk: { S: `R#${pad(id)}` },
-        t: { S: "document" },
-        v: { S: encode(record) },
-        l1: { S: `D#${digest(scopeKey(record.scope))}#${pad(id)}` },
-        l2: { S: `DA#${digest(recordAddressKey(record))}#${pad(id)}` }
-      };
-      const latestVersion = writesRevision ? action.content.version : existing?.latestVersion;
-      if (latestVersion !== void 0) item.ver = { N: String(latestVersion) };
-      const latestSeq = writesRevision ? seq : existing?.latestSeq;
-      if (latestSeq !== void 0) item.last = { N: String(latestSeq) };
-      items.push(
-        this.planned("record", id, {
-          Put: {
-            TableName: this.tableName,
-            Item: item,
-            ConditionExpression: action.create !== void 0 ? "attribute_not_exists(pk)" : "attribute_exists(pk) AND t = :t",
-            ...action.create !== void 0 ? {} : { ExpressionAttributeValues: { ":t": { S: "document" } } }
-          }
-        })
-      );
-      if (writesRevision) {
-        items.push(
-          this.planned("revision", id, {
-            Put: {
-              TableName: this.tableName,
-              Item: {
-                pk: { S: this.pk },
-                sk: { S: `V#${pad(id)}#${pad(seq)}` },
-                b: { N: action.content.kind === "base" ? "1" : "0" },
-                ...pointer(action.position)
-              }
-            }
-          })
-        );
-      }
-    }
-    items.push(
-      this.planned("meta", void 0, {
-        Update: {
-          TableName: this.tableName,
-          Key: { pk: { S: this.pk }, sk: { S: "META" } },
-          UpdateExpression: "SET seq = :seq, nextId = :nextId, #token = :token",
-          ExpressionAttributeNames: { "#token": "token" },
-          ConditionExpression: "seq = :expected",
-          ExpressionAttributeValues: {
-            ":expected": { N: String(this.seq) },
-            ":seq": { N: String(seq) },
-            ":nextId": { N: String(Math.max(this.nextId, highestId + 1)) },
-            ":token": { S: token }
-          }
-        }
-      })
-    );
-    if (this.fence !== void 0) {
-      items.push(
-        this.planned("owner", void 0, {
-          ConditionCheck: {
-            TableName: this.tableName,
-            Key: { pk: { S: this.pk }, sk: { S: "OWNER" } },
-            ConditionExpression: "fence = :fence",
-            ExpressionAttributeValues: { ":fence": { N: String(this.fence) } }
-          }
-        })
-      );
-    }
-    return { items, highestId };
-  }
-  planned(role, id, request) {
-    return { role, id, request };
-  }
-  recordItem(write) {
-    const id = write.value.id;
-    const item = { pk: { S: this.pk }, sk: { S: `R#${pad(id)}` }, t: { S: write.type } };
-    switch (write.type) {
-      case "conversation": {
-        item.v = { S: encode(write.value) };
-        item.l1 = { S: `C#${pad(id)}` };
-        const owner = write.value.owner;
-        if (owner !== void 0) {
-          item.l2 = { S: `CT#${pad(owner.taskId)}#${pad(id)}` };
-          item.l3 = { S: `CC#${pad(owner.conversationId)}#${pad(id)}` };
-        }
-        break;
-      }
-      case "entry":
-        item.cv = { N: String(write.value.conversationId) };
-        item.l1 = { S: `E#${pad(write.value.conversationId)}#${pad(id)}` };
-        if (write.value.head !== void 0) item.l2 = { S: `H#${pad(write.value.conversationId)}#${pad(id)}` };
-        break;
-      case "task":
-        item.cv = { N: String(write.value.conversationId) };
-        item.k = { S: encode(write.value.kind) };
-        item.ab = { N: write.value.abortRequested ? "1" : "0" };
-        item.bg = { N: write.value.background ? "1" : "0" };
-        item.l1 = { S: `T#${pad(id)}` };
-        item.l2 = { S: `TS#${write.value.state.status}#${pad(id)}` };
-        break;
-      case "submission":
-        item.cv = { N: String(write.value.conversationId) };
-        item.l1 = { S: `S#${pad(id)}` };
-        item.l2 = { S: `SS#${write.value.status}#${pad(id)}` };
-        if (write.value.requestId !== void 0) {
-          item.l3 = {
-            S: `SR#${pad(write.value.conversationId)}#${digest(encode(write.value.requestId))}#${pad(id)}`
-          };
-        }
-        break;
-    }
-    return item;
-  }
-  async resolveDocumentCopies(writes) {
-    if (!writes.some((write) => write.type === "document.copy")) return writes;
-    const changed = /* @__PURE__ */ new Set();
-    for (const write of writes) {
-      if (write.type === "document.create" || write.type === "document.copy") changed.add(write.record.id);
-      else if (write.type === "document.change" || write.type === "document.retire") changed.add(write.id);
-    }
-    const resolved = [];
-    for (const write of writes) {
-      if (write.type !== "document.copy") {
-        resolved.push(write);
-        continue;
-      }
-      try {
-        if (changed.has(write.source.id)) {
-          throw new Error(`Fork source document ${write.source.id} is changed in the copy batch`);
-        }
-        const stored = await this.materialize(write.source.id, write.source.at);
-        if (stored === void 0) throw new Error(`Fork source document ${write.source.id} cannot be read`);
-        if (stored.record.scope.kind !== "conversation" || write.record.scope.kind !== "conversation" || stored.record.kind !== write.record.kind || stored.record.key !== write.record.key || stored.record.history !== write.record.history || stored.record.fork !== write.record.fork) {
-          throw new Error(`Fork source document ${write.source.id} does not match the copied record`);
-        }
-        resolved.push({
-          type: "document.create",
-          record: write.record,
-          content: { kind: "base", version: stored.version, value: stored.value }
-        });
-      } catch (error) {
-        if (error instanceof StorageRejected) throw error;
-        throw new StorageRejected(`Document copy ${write.record.id} was rejected`, { cause: error });
-      }
-    }
-    return resolved;
-  }
-  checkBatchIds(writes) {
-    const claimed = /* @__PURE__ */ new Map();
-    for (const write of writes) {
-      if (write.type === "document.change" || write.type === "document.retire") continue;
-      const document = write.type === "document.create" || write.type === "document.copy";
-      const table = document ? "document" : write.type;
-      const id = document ? write.record.id : write.value.id;
-      const earlier = claimed.get(id);
-      if (table === "conversation" || table === "entry" || table === "document") {
-        if (earlier !== void 0) throw new Error(`ID ${id} is written more than once`);
-      } else if (earlier !== void 0 && earlier !== table) {
-        throw new Error(`ID ${id} is written as two record types`);
-      }
-      claimed.set(id, table);
-    }
-  }
-  prepareDocumentActions(writes) {
-    const actions = /* @__PURE__ */ new Map();
-    writes.forEach((write, position) => {
-      if (write.type !== "document.create" && write.type !== "document.change" && write.type !== "document.retire") {
-        return;
-      }
-      const id = write.type === "document.create" ? write.record.id : write.id;
-      let action = actions.get(id);
-      if (action === void 0) {
-        action = { retire: false };
-        actions.set(id, action);
-      }
-      switch (write.type) {
-        case "document.create":
-          if (action.create !== void 0 || action.content !== void 0) {
-            throw new Error(`Document ${id} has more than one content command`);
-          }
-          action.create = write.record;
-          action.content = write.content;
-          action.position = position;
-          break;
-        case "document.change":
-          if (action.content !== void 0) throw new Error(`Document ${id} has more than one content command`);
-          action.content = write.content;
-          action.position = position;
-          break;
-        case "document.retire":
-          if (action.retire) throw new Error(`Document ${id} is retired more than once`);
-          action.retire = true;
-          break;
-      }
-    });
-    return actions;
-  }
-  async checkDocumentActions(actions) {
-    const existingDocuments = /* @__PURE__ */ new Map();
-    if (actions.size === 0) return existingDocuments;
-    const items = await this.batchGet([...actions.keys()].map((id) => `R#${pad(id)}`));
-    for (const [id, action] of actions) {
-      const item = items.get(`R#${pad(id)}`);
-      const table = item === void 0 ? void 0 : text(item, "t");
-      if (action.create !== void 0 && item !== void 0) {
-        if (table !== "document") throw new Error(`ID ${id} already belongs to ${table}`);
-        throw new Error(`Document ${id} already exists`);
-      }
-      if (action.create === void 0 && (item === void 0 || table !== "document")) {
-        throw new Error(`Unknown document: ${id}`);
-      }
-      if (item !== void 0) {
-        existingDocuments.set(id, {
-          record: parse(text(item, "v")),
-          latestVersion: number(item, "ver"),
-          latestSeq: number(item, "last")
-        });
-      }
-    }
-    const liveCounts = /* @__PURE__ */ new Map();
-    for (const [id, action] of actions) {
-      const existing = existingDocuments.get(id);
-      if (existing?.record.retiredAt !== void 0) throw new Error(`Document ${id} is retired`);
-      if (action.content?.kind === "delta") {
-        if (existing?.latestVersion === void 0) throw new Error(`Document ${id} delta has no base`);
-        if (existing.latestVersion !== action.content.version) {
-          throw new Error(`Document ${id} version transition requires a base`);
-        }
-      }
-      const address = action.create !== void 0 ? action.create : existing.record;
-      const key = recordAddressKey(address);
-      let live = liveCounts.get(key);
-      const currentId = live === void 0 || action.retire ? (await this.findDocument(
-        { kind: address.kind, scope: address.scope, key: address.key },
-        "current",
-        BACKGROUND_CONTEXT
-      ))?.id : void 0;
-      if (live === void 0) live = currentId === void 0 ? 0 : 1;
-      if (action.retire && currentId === id) live--;
-      if (action.create !== void 0 && !action.retire) live++;
-      liveCounts.set(key, live);
-    }
-    for (const live of liveCounts.values()) {
-      if (live > 1) throw new Error("Document address already has a current incarnation");
-    }
-    return existingDocuments;
-  }
-  async mintId() {
-    this.assertOpen();
-    if (!Number.isSafeInteger(this.nextId)) throw new Error("ID space is exhausted");
-    return this.nextId++;
-  }
-  async conversation(id, _context) {
-    this.assertOpen();
-    const item = await this.getItem(`R#${pad(id)}`);
-    return item === void 0 || text(item, "t") !== "conversation" ? void 0 : parse(text(item, "v"));
-  }
-  async scanConversations(query, limit, cursor, _context) {
-    this.assertOpen();
-    const [index, prefix] = query.ownerTaskId !== void 0 ? ["l2", `CT#${pad(query.ownerTaskId)}#`] : query.ownerConversationId !== void 0 ? ["l3", `CC#${pad(query.ownerConversationId)}#`] : ["l1", "C#"];
-    const items = await this.scanIndex(index, prefix, cursorAfter(cursor), limit, (item) => {
-      const value = parse(text(item, "v"));
-      return query.ownerConversationId === void 0 || value.owner?.conversationId === query.ownerConversationId;
-    });
-    return page(
-      items.map((item) => parse(text(item, "v"))),
-      limit
-    );
-  }
-  async entry(idOrConversationId, idOrContext, context) {
-    this.assertOpen();
-    if (context === void 0) return this.readEntry(idOrConversationId);
-    if (typeof idOrContext !== "number") throw new TypeError("Storage.entry() requires an entry ID");
-    let current = await this.requireConversation(idOrConversationId);
-    const item = await this.getItem(`R#${pad(idOrContext)}`);
-    if (item === void 0 || text(item, "t") !== "entry") return void 0;
-    const entryConversation = number(item, "cv");
-    let upper = Number.POSITIVE_INFINITY;
-    while (true) {
-      if (entryConversation === current.id) {
-        if (idOrContext > upper) return void 0;
-        return { entry: await this.resolve(item), commitSeq: number(item, "c") };
-      }
-      if (current.parent === void 0) return void 0;
-      upper = Math.min(upper, current.parent.at);
-      current = await this.requireConversation(current.parent.conversationId);
-    }
-  }
-  async findLatestHeadMarker(conversationId, atOrBeforeEntryId, _context) {
-    this.assertOpen();
-    let current = await this.requireConversation(conversationId);
-    let upper = atOrBeforeEntryId ?? Number.POSITIVE_INFINITY;
-    while (true) {
-      const high = Number.isFinite(upper) ? `H#${pad(current.id)}#${pad(upper)}` : `H#${pad(current.id)}#~`;
-      for await (const items of this.pages("l2", `H#${pad(current.id)}#`, high, false, 1)) {
-        if (items.length === 0) continue;
-        const entry = await this.resolve(items[0]);
-        return { ...entry, head: entry.head };
-      }
-      if (current.parent === void 0) return void 0;
-      upper = Math.min(upper, current.parent.at);
-      current = await this.requireConversation(current.parent.conversationId);
-    }
-  }
-  async scanEntries(query, limit, cursor, _context) {
-    this.assertOpen();
-    const after = cursorAfter(cursor);
-    const maxEntryId = after === void 0 ? query.maxEntryId : Math.min(query.maxEntryId ?? Number.POSITIVE_INFINITY, after - 1);
-    const minEntryId = query.minEntryId ?? Number.NEGATIVE_INFINITY;
-    const visible = [];
-    let current = await this.requireConversation(query.conversationId);
-    let upper = maxEntryId ?? Number.POSITIVE_INFINITY;
-    outer: while (true) {
-      const prefix = `E#${pad(current.id)}#`;
-      const low = Number.isFinite(minEntryId) && minEntryId > 0 ? `${prefix}${pad(minEntryId)}` : prefix;
-      const high = Number.isFinite(upper) ? `${prefix}${pad(upper)}` : `${prefix}~`;
-      if (!(Number.isFinite(upper) && upper < 0)) {
-        for await (const items of this.pages("l1", low, high, false, Math.min(limit + 1, 100))) {
-          for (const item of items) {
-            visible.push(item);
-            if (visible.length > limit) break outer;
-          }
-        }
-      }
-      if (current.parent === void 0) break;
-      upper = Math.min(upper, current.parent.at);
-      if (upper < minEntryId) break;
-      current = await this.requireConversation(current.parent.conversationId);
-    }
-    return page(await Promise.all(visible.map((item) => this.resolve(item))), limit);
-  }
-  async task(id, _context) {
-    this.assertOpen();
-    return this.readRecord(id, "task");
-  }
-  async scanTasks(query, limit, cursor, _context) {
-    this.assertOpen();
-    const [index, prefix] = query.status === void 0 ? ["l1", "T#"] : ["l2", `TS#${query.status}#`];
-    const kind = query.kind === void 0 ? void 0 : encode(query.kind);
-    const items = await this.scanIndex(
-      index,
-      prefix,
-      cursorAfter(cursor),
-      limit,
-      (item) => (query.conversationId === void 0 || number(item, "cv") === query.conversationId) && (kind === void 0 || text(item, "k") === kind) && (query.abortRequested === void 0 || number(item, "ab") === 1 === query.abortRequested) && (query.background === void 0 || number(item, "bg") === 1 === query.background)
-    );
-    return page(await Promise.all(items.map((item) => this.resolve(item))), limit);
-  }
-  async submission(id, _context) {
-    this.assertOpen();
-    return this.readRecord(id, "submission");
-  }
-  async scanSubmissions(query, limit, cursor, _context) {
-    this.assertOpen();
-    const [index, prefix] = query.status === void 0 ? ["l1", "S#"] : ["l2", `SS#${query.status}#`];
-    const items = await this.scanIndex(
-      index,
-      prefix,
-      cursorAfter(cursor),
-      limit,
-      (item) => query.conversationId === void 0 || number(item, "cv") === query.conversationId
-    );
-    return page(await Promise.all(items.map((item) => this.resolve(item))), limit);
-  }
-  async submissionByRequest(conversationId, requestId, _context) {
-    this.assertOpen();
-    const prefix = `SR#${pad(conversationId)}#${digest(encode(requestId))}#`;
-    for await (const items of this.pages("l3", prefix, `${prefix}~`, false)) {
-      for (const item of items) {
-        const value = await this.resolve(item);
-        if (value.requestId === requestId && value.conversationId === conversationId) return value;
-      }
-    }
-    return void 0;
-  }
-  async findDocument(address, at, _context) {
-    this.assertOpen();
-    const key = addressKey(address);
-    const prefix = `DA#${digest(key)}#`;
-    for await (const items of this.pages("l2", prefix, `${prefix}~`, true)) {
-      for (const item of items) {
-        const record = parse(text(item, "v"));
-        if (recordAddressKey(record) !== key) continue;
-        if (isAliveAt(record, at)) return record;
-      }
-    }
-    return void 0;
-  }
-  async document(id, at, _context) {
-    this.assertOpen();
-    return this.materialize(id, at);
-  }
-  async scanDocuments(query, limit, cursor, _context) {
-    this.assertOpen();
-    const scope = scopeKey(query.scope);
-    const items = await this.scanIndex("l1", `D#${digest(scope)}#`, cursorAfter(cursor), limit, (item) => {
-      const record = parse(text(item, "v"));
-      return scopeKey(record.scope) === scope && (query.kind === void 0 || record.kind === query.kind) && isAliveAt(record, query.at);
-    });
-    return page(
-      items.map((item) => parse(text(item, "v"))),
-      limit
-    );
-  }
-  async close(_context) {
-    if (this.closed) return;
-    await this.snapshotIfDue(true);
-    this.closed = true;
-  }
-  /**
-   * Write a snapshot object when the policy says one is due. A failed snapshot never fails the commit or the close:
-   * the commit objects it would pack are still there, so the only cost is a slower cold open.
-   */
-  async snapshotIfDue(closing) {
-    const sinceSnapshot = this.seq - (this.snapshotReference?.seq ?? 0);
-    const due = sinceSnapshot > 0 && (closing && this.snapshotPolicy.atClose === true || this.snapshotPolicy.everyCommits !== void 0 && sinceSnapshot >= this.snapshotPolicy.everyCommits);
-    if (!due) return;
-    try {
-      const result = await writeSnapshotObject(
-        {
-          client: this.client,
-          s3: this.s3,
-          tableName: this.tableName,
-          bucket: this.bucket,
-          fence: this.fence,
-          readCommitObject: (key) => this.fetchCommit(key, true)
-        },
-        this.storageId
-      );
-      const newest = await readSnapshotReference(this.client, this.tableName, this.storageId);
-      if (newest !== void 0 && newest.seq !== this.snapshotReference?.seq) {
-        this.snapshotReference = newest;
-        this.snapshotLoading = void 0;
-      }
-    } catch (error) {
-      process.stderr.write(`[indexed-storage] snapshot for ${this.storageId} skipped: ${error.message}
-`);
-    }
-  }
-  /**
-   * Materialize one document at a point: the revision index from the pinned seq (the record's latest revision for a
-   * current read) down to the newest base, then the referenced commit objects fetched in parallel. Nothing is ever
-   * deleted, so this is a consistent point-in-time read.
-   */
-  async materialize(id, at) {
-    const item = await this.getItem(`R#${pad(id)}`);
-    if (item === void 0 || text(item, "t") !== "document") return void 0;
-    const record = parse(text(item, "v"));
-    if (at !== "current" && isCurrentOnly(record)) {
-      throw new Error(`Document ${id} does not retain historical content`);
-    }
-    if (!isAliveAt(record, at)) return void 0;
-    const pinned = at === "current" ? number(item, "last") : at;
-    const high = pinned === void 0 ? `V#${pad(id)}#~` : `V#${pad(id)}#${pad(pinned)}`;
-    const newestFirst = [];
-    outer: for await (const items of this.pages(void 0, `V#${pad(id)}#`, high, false, REVISION_PAGE_SIZE)) {
-      for (const revision of items) {
-        newestFirst.push(revision);
-        if (number(revision, "b") === 1) break outer;
-      }
-    }
-    if (newestFirst.length === 0 || number(newestFirst.at(-1), "b") !== 1) {
-      throw new Error(`Document ${id} is missing a required base`);
-    }
-    const contents = await Promise.all(
-      newestFirst.reverse().map(async (revision) => {
-        const object = await this.fetchCommit(this.keyOf(revision), true);
-        const write = object.writes[number(revision, "p")];
-        return write.content;
-      })
-    );
-    const base = contents[0];
-    if (base.kind !== "base") throw new Error(`Document ${id} is missing a required base`);
-    const deltas = contents.slice(1);
-    const batches = function* () {
-      for (const revision of deltas) {
-        if (revision.kind !== "delta" || revision.version !== base.version) {
-          throw new Error(`Document ${id} crosses a stored version boundary without a base`);
-        }
-        yield revision.ops;
-      }
-    };
-    const value = applyImmutableBatches(base.value, batches());
-    return { record, version: base.version, value: parse(encode(value)), deltasSinceBase: deltas.length };
-  }
-  keyOf(item) {
-    return commitKey(this.storageId, number(item, "c"), number(item, "f"));
-  }
-  async resolve(item) {
-    const object = await this.fetchCommit(this.keyOf(item), true);
-    const write = object.writes[number(item, "p")];
-    return parse(encode(write.value));
-  }
-  /**
-   * Fetch one immutable commit object, cached for the life of this owner. Objects never change, so the cache
-   * needs no invalidation.
-   */
-  fetchCommit(key, cache) {
-    const cached = this.commits.get(key);
-    if (cached !== void 0) return cached;
-    const loading = (async () => {
-      const packed = await this.readFromSnapshot(key);
-      if (packed !== void 0) return packed;
-      const response = await this.s3.send(new GetObjectCommand2({ Bucket: this.bucket, Key: key }));
-      return parse(await response.Body.transformToString());
-    })();
-    if (cache) {
-      this.commits.set(key, loading);
-      loading.catch(() => this.commits.delete(key));
-    }
-    return loading;
-  }
-  /**
-   * Answer a commit object read from the snapshot this storage was opened with, when the key is at or below the
-   * snapshot's sequence and the snapshot carries it. The snapshot object is fetched once, on the first such read, so
-   * opening a storage still costs no S3 GET. A missing or unreadable snapshot degrades to reading commit objects.
-   */
-  async readFromSnapshot(key) {
-    const reference = this.snapshotReference;
-    const parts = parseCommitKey(key);
-    if (reference === void 0 || parts === void 0 || parts.seq > reference.seq) return void 0;
-    this.snapshotLoading ??= readSnapshotObject(this.s3, this.bucket, this.storageId, reference).catch((error) => {
-      process.stderr.write(`[indexed-storage] snapshot ${reference.seq} of ${this.storageId} unreadable: ${error.message}
-`);
-      return void 0;
-    });
-    const snapshot = await this.snapshotLoading;
-    const suffix = key.slice(key.lastIndexOf("/") + 1, -".json".length);
-    const packed = snapshot?.commits[suffix];
-    return packed === void 0 ? void 0 : unpackCommitObject(this.storageId, suffix, packed);
-  }
-  async readRecord(id, table) {
-    const item = await this.getItem(`R#${pad(id)}`);
-    if (item === void 0 || text(item, "t") !== table) return void 0;
-    return this.resolve(item);
-  }
-  async readEntry(id) {
-    const item = await this.getItem(`R#${pad(id)}`);
-    if (item === void 0 || text(item, "t") !== "entry") return void 0;
-    return { entry: await this.resolve(item), commitSeq: number(item, "c") };
-  }
-  async requireConversation(id) {
-    const item = await this.getItem(`R#${pad(id)}`);
-    if (item === void 0 || text(item, "t") !== "conversation") throw new Error(`Unknown conversation: ${id}`);
-    return parse(text(item, "v"));
-  }
-  async scanIndex(index, prefix, after, limit, accept) {
-    const low = after === void 0 ? prefix : `${prefix}${pad(after + 1)}`;
-    const accepted = [];
-    for await (const items of this.pages(index, low, `${prefix}~`, true)) {
-      for (const item of items) {
-        if (!accept(item)) continue;
-        accepted.push(item);
-        if (accepted.length > limit) return accepted;
-      }
-    }
-    return accepted;
-  }
-  async *pages(index, low, high, forward, pageSize = 100) {
-    const keyName = index ?? "sk";
-    let startKey;
-    do {
-      const response = await this.client.send(
-        new QueryCommand2({
-          TableName: this.tableName,
-          IndexName: index === void 0 ? void 0 : `${index}-index`,
-          ConsistentRead: true,
-          KeyConditionExpression: "pk = :pk AND #k BETWEEN :low AND :high",
-          ExpressionAttributeNames: { "#k": keyName },
-          ExpressionAttributeValues: { ":pk": { S: this.pk }, ":low": { S: low }, ":high": { S: high } },
-          ScanIndexForward: forward,
-          Limit: pageSize,
-          ExclusiveStartKey: startKey
-        })
-      );
-      yield response.Items ?? [];
-      startKey = response.LastEvaluatedKey;
-    } while (startKey !== void 0);
-  }
-  async getItem(sk) {
-    const response = await this.client.send(
-      new GetItemCommand2({ TableName: this.tableName, Key: { pk: { S: this.pk }, sk: { S: sk } }, ConsistentRead: true })
-    );
-    return response.Item;
-  }
-  async batchGet(sortKeys) {
-    const found = /* @__PURE__ */ new Map();
-    for (let index = 0; index < sortKeys.length; index += 100) {
-      let keys = sortKeys.slice(index, index + 100).map((sk) => ({ pk: { S: this.pk }, sk: { S: sk } }));
-      for (let attempt = 1; keys !== void 0 && keys.length > 0; attempt++) {
-        if (attempt > 1) await backoff(attempt);
-        const response = await this.client.send(
-          new BatchGetItemCommand({ RequestItems: { [this.tableName]: { Keys: keys, ConsistentRead: true } } })
-        );
-        for (const item of response.Responses?.[this.tableName] ?? []) found.set(text(item, "sk"), item);
-        keys = response.UnprocessedKeys?.[this.tableName]?.Keys;
-      }
-    }
-    return found;
-  }
-  assertOpen() {
-    if (this.closed) throw new Error("IndexedStorage is closed");
-  }
-};
-
-// conversation/src/pi/channel-log.ts
-import { BACKGROUND_CONTEXT as BACKGROUND_CONTEXT2 } from "@earendil-works/chord/context";
-import {
-  createSession,
-  defineDoc,
-  ROOT_CONVERSATION_ID,
-  UserEntry
-} from "@earendil-works/pi-durable";
-var ChannelLogDoc = defineDoc({
-  kind: "chatticus.channel-log",
-  version: 1,
-  scope: "conversation",
-  history: "latest",
-  fork: "current",
-  initial: () => ({ lines: [] })
-});
-async function readLog(storage, context = BACKGROUND_CONTEXT2) {
-  const session = createSession(storage);
-  const value = await session.snapshot(ChannelLogDoc, ROOT_CONVERSATION_ID, context);
-  return value === void 0 ? [] : value.lines.map((line) => ({ ...line }));
-}
-async function readEntryBody(storage, entryId, context = BACKGROUND_CONTEXT2) {
-  const found = await storage.entry(entryId, context);
-  if (found === void 0) return void 0;
-  const data = found.entry.data;
-  if (typeof data === "object" && data !== null && !Array.isArray(data) && typeof data.body === "string") return data.body;
-  const message = found.entry.model?.[0];
-  if (message === void 0) return "";
-  if (typeof message.content === "string") return message.content;
-  return message.content.map((part) => part.type === "text" ? part.text : "").join("");
-}
+// conversation/src/store/codecs/channel.ts
+var MESSAGE_BODY_INLINE_BYTES = 25e4;
 
 // conversation/src/pi/mailbox.ts
 import {
   ConditionalCheckFailedException,
   DeleteItemCommand,
-  PutItemCommand as PutItemCommand2,
-  QueryCommand as QueryCommand3,
-  UpdateItemCommand as UpdateItemCommand3
+  PutItemCommand,
+  QueryCommand,
+  UpdateItemCommand
 } from "@aws-sdk/client-dynamodb";
 var mailboxPartitionKey = (tenantId, botId, channelId) => `MB#${tenantId}#${botId}#${channelId}`;
 var mailboxSortKey = (seq) => String(seq).padStart(10, "0");
 async function allocateSeq(store, tenantId, channelId) {
   const result = await store.client.send(
-    new UpdateItemCommand3({
+    new UpdateItemCommand({
       TableName: store.tableName,
       Key: { pk: { S: `${tenantId}#channel#${channelId}` }, sk: { S: "meta" } },
       UpdateExpression: "SET next_seq = if_not_exists(next_seq, :one) + :one",
@@ -2155,6 +1053,7 @@ async function allocateSeq(store, tenantId, channelId) {
 }
 var mailboxItemAttributes = (item) => ({
   ...item.origin === void 0 ? {} : { origin: { S: JSON.stringify(item.origin) } },
+  ...Buffer.byteLength(item.body, "utf8") > MESSAGE_BODY_INLINE_BYTES ? { body_in_record: { BOOL: true } } : {},
   pk: { S: mailboxPartitionKey(item.tenantId, item.botId, item.channelId) },
   sk: { S: mailboxSortKey(item.seq) },
   tenant_id: { S: item.tenantId },
@@ -2165,14 +1064,14 @@ var mailboxItemAttributes = (item) => ({
   author_kind: { S: item.authorKind },
   author_id: { S: item.authorId },
   addressed_to_bot_id: { S: item.addressedToBotId ?? "" },
-  body: { S: item.body },
+  body: { S: Buffer.byteLength(item.body, "utf8") > MESSAGE_BODY_INLINE_BYTES ? "" : item.body },
   created_at: { S: item.createdAt }
 });
 var MAILBOX_PUT_CONDITION = "attribute_not_exists(sk) OR message_id = :messageId";
 async function put(store, item) {
   try {
     await store.client.send(
-      new PutItemCommand2({
+      new PutItemCommand({
         TableName: store.tableName,
         Item: mailboxItemAttributes(item),
         ConditionExpression: MAILBOX_PUT_CONDITION,
@@ -2186,379 +1085,6 @@ async function put(store, item) {
     throw error;
   }
 }
-async function list(store, tenantId, botId, channelId, afterSeq = 0) {
-  const items = [];
-  let startKey;
-  do {
-    const page2 = await store.client.send(
-      new QueryCommand3({
-        TableName: store.tableName,
-        KeyConditionExpression: "pk = :pk AND sk > :after",
-        ExpressionAttributeValues: {
-          ":pk": { S: mailboxPartitionKey(tenantId, botId, channelId) },
-          ":after": { S: mailboxSortKey(afterSeq) }
-        },
-        ConsistentRead: true,
-        ExclusiveStartKey: startKey
-      })
-    );
-    for (const raw of page2.Items ?? []) {
-      const addressed = raw.addressed_to_bot_id?.S ?? "";
-      items.push({
-        tenantId,
-        botId,
-        channelId,
-        seq: Number(raw.seq?.N),
-        messageId: raw.message_id?.S ?? "",
-        authorKind: raw.author_kind?.S ?? "",
-        authorId: raw.author_id?.S ?? "",
-        addressedToBotId: addressed === "" ? null : addressed,
-        body: raw.body?.S ?? "",
-        createdAt: raw.created_at?.S ?? "",
-        ...raw.origin?.S === void 0 ? {} : { origin: JSON.parse(raw.origin.S) }
-      });
-    }
-    startKey = page2.LastEvaluatedKey;
-  } while (startKey !== void 0);
-  return items;
-}
-
-// conversation/src/pi/message-activity.ts
-import { BACKGROUND_CONTEXT as BACKGROUND_CONTEXT3 } from "@earendil-works/chord/context";
-import { ROOT_CONVERSATION_ID as ROOT_CONVERSATION_ID2 } from "@earendil-works/pi-durable";
-
-// conversation/src/domain/turns.ts
-var TURN_DEADLINE_SECONDS = 120;
-var TURN_EVENT_TTL_SECONDS = 24 * 60 * 60;
-async function getTurn(deps, tenantId, turnId) {
-  const turn = await deps.store.getTurn(tenantId, turnId);
-  if (turn === null) {
-    throw new TurnNotFoundError(`Turn ${pythonRepr(turnId)} does not exist.`);
-  }
-  return turn;
-}
-async function listTurnEvents(deps, tenantId, turnId, afterSeq) {
-  await getTurn(deps, tenantId, turnId);
-  return deps.store.listEvents(tenantId, turnId, afterSeq);
-}
-
-// conversation/src/turn/tool-event-fields.ts
-var COMMAND_ARGUMENT_LIMIT = 1e3;
-var WRITE_PREVIEW_LIMIT = 200;
-var EDIT_TEXT_LIMIT = 300;
-var LOCATION_ARGUMENT_LIMIT = 500;
-var GENERIC_ARGUMENT_LIMIT = 300;
-var GENERIC_ARGUMENT_COUNT_LIMIT = 10;
-var ARGUMENT_NAME_LIMIT = 64;
-var OUTPUT_LIMIT = 3e3;
-var OUTPUT_KEPT_EACH_END = 1500;
-var SUMMARY_QUOTE_LIMIT = 80;
-var MINIMUM_SECRET_LENGTH = 8;
-var NAMED_SECRET_VARIABLES = [
-  "CHATTICUS_MODEL_GATEWAY_TOKEN",
-  "AWS_SECRET_ACCESS_KEY",
-  "AWS_SESSION_TOKEN"
-];
-var SECRET_NAME_PATTERN = /KEY|TOKEN|SECRET/i;
-var REDACTED = "[redacted]";
-function secretValuesOf(environment) {
-  const values = /* @__PURE__ */ new Set();
-  for (const [name, value] of Object.entries(environment)) {
-    if (value === void 0 || value.length < MINIMUM_SECRET_LENGTH) continue;
-    if (NAMED_SECRET_VARIABLES.includes(name) || SECRET_NAME_PATTERN.test(name)) values.add(value);
-  }
-  return [...values].sort((left, right) => right.length - left.length);
-}
-function redactSecrets(text2, environment = process.env) {
-  let result = text2;
-  for (const secret of secretValuesOf(environment)) result = result.split(secret).join(REDACTED);
-  return result;
-}
-var cut = (text2, limit) => text2.length > limit ? { text: text2.slice(0, limit), cut: true } : { text: text2, cut: false };
-var oneLine = (text2) => text2.replace(/\s+/g, " ").trim();
-var stringOf = (value) => typeof value === "string" ? value : value === void 0 || value === null ? "" : JSON.stringify(value);
-function toolCallFields(tool, callId, rawArguments, environment = process.env) {
-  const text2 = (name) => redactSecrets(stringOf(rawArguments[name]), environment);
-  let truncated = false;
-  const take = (value, limit) => {
-    const piece = cut(value, limit);
-    truncated ||= piece.cut;
-    return piece.text;
-  };
-  const finish = (summary, toolArguments, writtenBytes = null) => ({
-    tool,
-    callId,
-    summary,
-    toolArguments,
-    argumentsTruncated: truncated,
-    writtenBytes
-  });
-  switch (tool) {
-    case "run_terminal": {
-      const command = take(text2("command"), COMMAND_ARGUMENT_LIMIT);
-      return finish(`Running: ${oneLine(command).slice(0, SUMMARY_QUOTE_LIMIT)}`, { command });
-    }
-    case "read_workspace": {
-      const path = take(text2("path"), LOCATION_ARGUMENT_LIMIT);
-      return finish(`Reading ${path}`, { path });
-    }
-    case "write_workspace": {
-      const path = take(text2("path"), LOCATION_ARGUMENT_LIMIT);
-      const content = stringOf(rawArguments["content"]);
-      const bytes = Buffer.byteLength(content);
-      const preview = take(redactSecrets(content, environment), WRITE_PREVIEW_LIMIT);
-      return finish(`Writing ${path} (${bytes} bytes)`, { path, bytes, preview }, bytes);
-    }
-    case "edit_workspace": {
-      const path = take(text2("path"), LOCATION_ARGUMENT_LIMIT);
-      const oldText = take(text2("old_text"), EDIT_TEXT_LIMIT);
-      const newText = take(text2("new_text"), EDIT_TEXT_LIMIT);
-      return finish(`Editing ${path}`, { path, old_text: oldText, new_text: newText });
-    }
-    case "browse": {
-      const url = take(text2("url"), LOCATION_ARGUMENT_LIMIT);
-      return finish(`Browsing ${url}`, { url });
-    }
-    default: {
-      const toolArguments = {};
-      let kept = 0;
-      for (const [name, value] of Object.entries(rawArguments)) {
-        const primitive = typeof value === "string" || typeof value === "number" || typeof value === "boolean";
-        if (!primitive || kept >= GENERIC_ARGUMENT_COUNT_LIMIT) {
-          truncated = true;
-          continue;
-        }
-        kept += 1;
-        const key = take(name, ARGUMENT_NAME_LIMIT);
-        toolArguments[key] = typeof value === "string" ? take(redactSecrets(value, environment), GENERIC_ARGUMENT_LIMIT) : value;
-      }
-      return finish(`Calling ${tool}`, toolArguments);
-    }
-  }
-}
-var EXIT_PREFIX = /^run_terminal:exit=(-?\d+)/;
-var EXIT_ERROR = /Command exited with code (-?\d+)/;
-var REPLACED_BLOCKS = /replaced (\d+) block/i;
-function boundedEventOutput(text2) {
-  if (text2.length <= OUTPUT_LIMIT) return { output: text2, truncated: false };
-  const omitted = text2.length - 2 * OUTPUT_KEPT_EACH_END;
-  return {
-    output: `${text2.slice(0, OUTPUT_KEPT_EACH_END)}
-...[${omitted} characters omitted]...
-${text2.slice(text2.length - OUTPUT_KEPT_EACH_END)}`,
-    truncated: true
-  };
-}
-function toolResultFields(tool, callId, resultText, isError, writtenBytes, durationMs, environment = process.env) {
-  const text2 = redactSecrets(resultText, environment);
-  const bounded = boundedEventOutput(text2);
-  const base = { tool, callId, output: bounded.output, outputTruncated: bounded.truncated, durationMs };
-  const failure = () => ({
-    ...base,
-    ok: false,
-    summary: `Error: ${oneLine(text2).slice(0, SUMMARY_QUOTE_LIMIT)}`
-  });
-  if (tool === "run_terminal") {
-    const code = EXIT_PREFIX.exec(text2) ?? (isError ? EXIT_ERROR.exec(text2) : null);
-    if (code !== null) return { ...base, ok: Number(code[1]) === 0, summary: `Exit ${code[1]}` };
-    return isError ? failure() : { ...base, ok: true, summary: "Exit 0" };
-  }
-  if (isError) return failure();
-  if (tool === "edit_workspace") {
-    const blocks = REPLACED_BLOCKS.exec(text2)?.[1] ?? "1";
-    return { ...base, ok: true, summary: `Edited ${blocks} ${blocks === "1" ? "block" : "blocks"}` };
-  }
-  if (tool === "write_workspace") {
-    return { ...base, ok: true, summary: writtenBytes === null ? "Wrote file" : `Wrote ${writtenBytes} bytes` };
-  }
-  return { ...base, ok: true, summary: "Done" };
-}
-
-// conversation/src/turn/event-stream.ts
-var textOf = (content) => {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content.map((part) => part?.type === "text" && typeof part.text === "string" ? part.text : "").join("");
-};
-var toolCallsOf = (content) => {
-  if (!Array.isArray(content)) return [];
-  const calls = [];
-  for (const part of content) {
-    if (part?.type !== "toolCall" || typeof part.id !== "string" || typeof part.name !== "string") continue;
-    const given = part.arguments;
-    calls.push({ id: part.id, name: part.name, arguments: typeof given === "object" && given !== null ? given : {} });
-  }
-  return calls;
-};
-
-// conversation/src/pi/message-activity.ts
-var ACTIVITY_ITEM_LIMIT = 50;
-var ACTIVITY_RESPONSE_CHARACTER_BUDGET = 3e6;
-var ENTRY_PAGE_SIZE = 200;
-var countingItem = (omitted) => ({
-  call_id: "more",
-  tool: "more",
-  summary: `${omitted} more tool calls`,
-  arguments: {},
-  arguments_truncated: false,
-  ok: null,
-  result_summary: null,
-  output: null,
-  output_truncated: false,
-  duration_ms: null
-});
-function capActivity(items, totalCalls = items.length) {
-  if (totalCalls <= ACTIVITY_ITEM_LIMIT) return [...items];
-  const kept = ACTIVITY_ITEM_LIMIT - 1;
-  return [...items.slice(0, kept), countingItem(totalCalls - kept)];
-}
-function fitActivityBudget(activities, budget = ACTIVITY_RESPONSE_CHARACTER_BUDGET) {
-  const fitted = activities.map(() => void 0);
-  let remaining = budget;
-  for (let index = activities.length - 1; index >= 0; index -= 1) {
-    const activity = activities[index];
-    if (activity === void 0) continue;
-    const size = JSON.stringify(activity).length;
-    if (size > remaining) continue;
-    remaining -= size;
-    fitted[index] = activity;
-  }
-  return fitted;
-}
-async function readTurnActivity(storage, afterEntryId, answerEntryId, context = BACKGROUND_CONTEXT3) {
-  const newestFirst = [];
-  let cursor;
-  do {
-    const page2 = await storage.scanEntries(
-      { conversationId: ROOT_CONVERSATION_ID2, minEntryId: afterEntryId + 1, maxEntryId: answerEntryId },
-      ENTRY_PAGE_SIZE,
-      cursor,
-      context
-    );
-    newestFirst.push(...page2.items);
-    cursor = page2.next;
-  } while (cursor !== void 0);
-  const calls = /* @__PURE__ */ new Map();
-  let totalCalls = 0;
-  for (const entry of newestFirst.reverse()) {
-    const message = entry.model?.[0];
-    if (message?.role === "assistant") {
-      for (const call of toolCallsOf(message.content)) {
-        totalCalls += 1;
-        if (calls.size >= ACTIVITY_ITEM_LIMIT) continue;
-        const fields = toolCallFields(call.name, call.id, call.arguments);
-        calls.set(call.id, {
-          id: call.id,
-          writtenBytes: fields.writtenBytes,
-          item: {
-            call_id: fields.callId,
-            tool: fields.tool,
-            summary: fields.summary,
-            arguments: fields.toolArguments,
-            arguments_truncated: fields.argumentsTruncated,
-            ok: null,
-            result_summary: null,
-            output: null,
-            output_truncated: false,
-            duration_ms: null
-          }
-        });
-      }
-    } else if (message?.role === "toolResult") {
-      const recorded = calls.get(message.toolCallId);
-      if (recorded === void 0) continue;
-      const fields = toolResultFields(
-        recorded.item.tool,
-        recorded.id,
-        textOf(message.content),
-        message.isError === true,
-        recorded.writtenBytes,
-        null
-      );
-      recorded.item.ok = fields.ok;
-      recorded.item.result_summary = fields.summary;
-      recorded.item.output = fields.output;
-      recorded.item.output_truncated = fields.outputTruncated;
-    }
-  }
-  return capActivity([...calls.values()].map((call) => call.item), totalCalls);
-}
-
-// conversation/src/pi/channel-listing.ts
-var authoritative = (candidate, current) => candidate.line.authorKind === "bot" && candidate.line.authorId === candidate.botId && current.line.authorId !== current.botId;
-async function listChannelMessages(dependencies, tenantId, channelId, botIds, afterSeq = 0) {
-  const mailboxStore = { client: dependencies.client, tableName: dependencies.messagingTableName };
-  const bySeq = /* @__PURE__ */ new Map();
-  for (const botId of botIds) {
-    const storageId = storageIdFor(tenantId, botId, channelId);
-    const storage = dependencies.openExistingStorage === void 0 ? await IndexedStorage.openExisting({
-      client: dependencies.client,
-      s3: dependencies.s3,
-      tableName: dependencies.conversationsTableName,
-      bucket: dependencies.bucket,
-      storageId,
-      commitCache: dependencies.commitCache
-    }) : await dependencies.openExistingStorage(storageId);
-    const allLines = storage === void 0 ? [] : await readLog(storage);
-    const session = storage === void 0 ? void 0 : { storage, lines: allLines };
-    const logged = storage === void 0 ? [] : allLines.filter((line) => line.seq > afterSeq).map((line) => ({ line, body: () => readEntryBody(storage, line.entryId) }));
-    for (const { line, body } of logged) {
-      const current = bySeq.get(line.seq);
-      if (current?.line !== void 0 && !authoritative({ line, botId }, { line: current.line, botId: current.botId })) continue;
-      bySeq.set(line.seq, {
-        line,
-        botId,
-        session,
-        listed: {
-          message_id: line.messageId,
-          channel_id: channelId,
-          tenant_id: tenantId,
-          seq: line.seq,
-          author_kind: line.authorKind,
-          author_id: line.authorId,
-          addressed_to_bot_id: line.addressedToBotId,
-          created_at: line.createdAt,
-          ...line.origin === void 0 ? {} : { origin: line.origin }
-        },
-        body: body().then((text2) => text2 ?? "")
-      });
-    }
-    for (const item of await list(mailboxStore, tenantId, botId, channelId, afterSeq)) {
-      if (bySeq.has(item.seq)) continue;
-      bySeq.set(item.seq, {
-        botId,
-        listed: {
-          message_id: item.messageId,
-          channel_id: channelId,
-          tenant_id: tenantId,
-          seq: item.seq,
-          author_kind: item.authorKind,
-          author_id: item.authorId,
-          addressed_to_bot_id: item.addressedToBotId,
-          created_at: item.createdAt,
-          ...item.origin === void 0 ? {} : { origin: item.origin }
-        },
-        body: Promise.resolve(item.body)
-      });
-    }
-  }
-  const ordered = [...bySeq.values()].sort((left, right) => left.listed.seq - right.listed.seq);
-  const activities = fitActivityBudget(await Promise.all(ordered.map((entry) => activityOf(entry))));
-  return Promise.all(
-    ordered.map(async (entry, index) => {
-      const activity = activities[index];
-      return { ...entry.listed, body: await entry.body, ...activity === void 0 ? {} : { activity } };
-    })
-  );
-}
-var activityOf = async (entry) => {
-  const { line, session } = entry;
-  if (line === void 0 || session === void 0) return void 0;
-  if (line.authorKind !== "bot" || line.authorId !== entry.botId) return void 0;
-  const previousAnswer = session.lines.filter((candidate) => candidate.authorKind === "bot" && candidate.authorId === entry.botId && candidate.entryId < line.entryId).reduce((newest, candidate) => Math.max(newest, candidate.entryId), 0);
-  const activity = await readTurnActivity(session.storage, previousAnswer, line.entryId);
-  return activity.length === 0 ? void 0 : activity;
-};
 
 // conversation/src/policy/capability-policy.ts
 var EgressClass = {
@@ -2592,6 +1118,21 @@ function householdConversationGrant() {
     /* @__PURE__ */ new Set([EgressClass.ApprovedOriginFetch]),
     /* @__PURE__ */ new Set()
   );
+}
+
+// conversation/src/domain/turns.ts
+var TURN_DEADLINE_SECONDS = 120;
+var TURN_EVENT_TTL_SECONDS = 24 * 60 * 60;
+async function getTurn(deps, tenantId, turnId) {
+  const turn = await deps.store.getTurn(tenantId, turnId);
+  if (turn === null) {
+    throw new TurnNotFoundError(`Turn ${pythonRepr(turnId)} does not exist.`);
+  }
+  return turn;
+}
+async function listTurnEvents(deps, tenantId, turnId, afterSeq) {
+  await getTurn(deps, tenantId, turnId);
+  return deps.store.listEvents(tenantId, turnId, afterSeq);
 }
 
 // host-protocol/src/schemas.ts
@@ -2692,10 +1233,10 @@ async function requestLogicalEnqueue(deps, job, enqueueId, fence) {
 // conversation/src/domain/messages.ts
 function scopedPostIdempotencyKey(request) {
   if (request.idempotencyKey === null) return null;
-  return createHash4("sha256").update(JSON.stringify([request.tenantId, request.channelId, request.authorKind, request.authorId, request.idempotencyKey])).digest("hex");
+  return createHash3("sha256").update(JSON.stringify([request.tenantId, request.channelId, request.authorKind, request.authorId, request.idempotencyKey])).digest("hex");
 }
 function postRequestFingerprint(request) {
-  return createHash4("sha256").update(JSON.stringify([
+  return createHash3("sha256").update(JSON.stringify([
     request.tenantId,
     request.channelId,
     request.authorKind,
@@ -2708,11 +1249,9 @@ function postRequestFingerprint(request) {
 var CLOSING_POLL_ATTEMPTS = 100;
 var DEFAULT_CLOSING_POLL_MILLISECONDS = 50;
 function requireParticipant(channel, kind, actorId) {
-  for (const participant of channel.participants) {
-    if (participant.kind === kind && participant.actorId === actorId) {
-      return;
-    }
-  }
+  const verdict = decideActorChannelAccess({ kind, id: actorId, organization: channel.tenantId, role: "none" }, channel, "post_channel");
+  if (verdict.allowed) return;
+  if (verdict.unavailable) throw new Error("authorization is unavailable; try again");
   throw new ActorNotInChannelError(
     `${kind} ${pythonRepr(actorId)} is not a participant of channel ${pythonRepr(channel.channelId)}.`
   );
@@ -2771,7 +1310,7 @@ async function postMessage(deps, request) {
   let reservation = null;
   if (idempotencyKey !== null) {
     const candidate = {
-      ownerId: randomUUID2(),
+      ownerId: randomUUID(),
       messageId: deps.ids.next(),
       createdAt: deps.clock.now(),
       leaseExpiresAt: new Date(deps.clock.now().getTime() + 3e4),
@@ -2827,6 +1366,7 @@ async function postMessage(deps, request) {
     createdAt: reservation?.createdAt ?? deps.clock.now(),
     ...request.origin === void 0 ? {} : { origin: request.origin }
   };
+  await deps.store.putMessage(message);
   const itemFor = (botId) => ({
     tenantId: channel.tenantId,
     botId,
@@ -2908,27 +1448,7 @@ async function postMessage(deps, request) {
 }
 async function listMessages(deps, request) {
   const channel = await requireChannelTenant(request.channelId, request.tenantId, deps);
-  const botIds = channel.participants.filter((participant) => participant.kind === "bot").map((participant) => participant.actorId);
-  const listed = await listChannelMessages(
-    deps.listing,
-    channel.tenantId,
-    channel.channelId,
-    botIds,
-    request.afterSeq ?? 0
-  );
-  return listed.map((entry) => ({
-    messageId: entry.message_id,
-    channelId: entry.channel_id,
-    tenantId: entry.tenant_id,
-    seq: entry.seq,
-    authorKind: entry.author_kind,
-    authorId: entry.author_id,
-    body: entry.body,
-    addressedToBotId: entry.addressed_to_bot_id,
-    createdAt: new Date(entry.created_at),
-    ...entry.origin === void 0 ? {} : { origin: entry.origin },
-    ...entry.activity === void 0 ? {} : { activity: entry.activity }
-  }));
+  return deps.store.listMessages(channel.tenantId, channel.channelId, request.afterSeq ?? 0);
 }
 
 // conversation/src/http/routes/messages.ts
@@ -2959,7 +1479,8 @@ function messagePayload(message) {
     addressed_to_bot_id: message.addressedToBotId,
     created_at: message.createdAt.toISOString(),
     ...message.origin === void 0 ? {} : { origin: originPayload(message.origin) },
-    ...message.activity === void 0 ? {} : { activity: message.activity }
+    ...message.activity === void 0 ? {} : { activity: message.activity },
+    ...message.deletedAt === void 0 ? {} : { deleted_at: message.deletedAt.toISOString() }
   };
 }
 function parsePostMessageBody(raw) {
@@ -3085,7 +1606,7 @@ async function readableTurn(c, deps) {
   try {
     const turn = await getTurn(deps.turns, tenantId, turnId);
     const channel = await getChannel(tenantId, turn.channelId, deps);
-    assertHumanParticipantOfChannel(principal, channel);
+    assertAccessPolicyAllows(principal, channel, "read_channel");
     return turn;
   } catch (error) {
     if (error instanceof TurnNotFoundError) {

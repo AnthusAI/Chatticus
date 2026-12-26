@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { Then, When } from "@cucumber/cucumber";
+import { DynamoPolicyDenialStore } from "../../src/policy/dogwood/policy-denial-store.ts";
 import { RemoteOperatorPolicyLayer, HOST_POLICY_UNREACHABLE_REASON } from "../../src/policy/dogwood/remote-operator-policy.ts";
 import type { OperatorPolicyVerdict } from "../../src/policy/dogwood/operator-policy-decider.ts";
 import { httpBaseUrl } from "../front-door.ts";
@@ -81,4 +82,13 @@ Then("the call is denied because the host's policy could not be reached", functi
 	const verdict = remoteVerdicts.get(this);
 	assert.ok(verdict && !verdict.allowed);
 	assert.equal(verdict.reason, HOST_POLICY_UNREACHABLE_REASON);
+});
+
+Then("the organization's denial log holds one refusal of {string} by the rule {string}", async function (this: ChatticusWorld, toolName: string, ruleIdentifier: string) {
+	const store = new DynamoPolicyDenialStore(this.messagingTable.client, this.messagingTable.tableName);
+	const denials = await store.list(turnOf(this).tenantId, { limit: 10 });
+	assert.equal(denials.length, 1);
+	assert.equal(denials[0]?.toolName, toolName);
+	assert.deepEqual(denials[0]?.ruleIdentifiers, [ruleIdentifier]);
+	assert.ok(!JSON.stringify(denials).includes("alex@example.com"));
 });
