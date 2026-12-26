@@ -78,3 +78,23 @@ Feature: The organization's operator policy decides every agent tool call
     When the bot calls the tool "read_workspace" for the file "/workspace/notes.txt"
     Then the call is denied
     And the denial reads "Blocked by organization policy: the policy could not be evaluated"
+
+  Scenario: A person outside the organization cannot use the task tool through the bot
+    Given the acting person is "none"
+    When the bot uses the "task" tool with the action "get"
+    Then the call is denied
+    And the denial reads "Blocked by organization policy rule"
+
+  Scenario: A person outside the organization cannot use the board tool through the bot
+    Given the acting person is "guest"
+    When the bot uses the "board" tool with the action "list"
+    Then the call is denied
+
+  Scenario: A member can use the task and board tools
+    Given the acting person is "member"
+    When the bot uses the "task" tool with the action "create"
+    Then the call is allowed
+
+  Scenario: The task tool is capped at 200 calls an hour
+    When the bot uses the "task" tool 201 times within the hour
+    Then the 201st data tool call is denied by the rule "cap_task_calls_per_hour"

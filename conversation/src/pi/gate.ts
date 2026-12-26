@@ -123,7 +123,7 @@ export async function evaluateModelToolRequest(
 
 /**
  * Tools that are not capability tools: they touch only the organization's own durable records, never the computer, the
- * network or a recipient, so they need no grant. The Python worker dispatched the task tool before the gated tools. The
+ * network or a recipient, so they need no grant. They still go through the operator policy, which decides who may use them and how often. The Python worker dispatched the task tool before the gated tools. The
  * board tool is the bot's own work board in the board service and is ungated the same way.
  */
 export const UNGATED_TOOL_NAMES: ReadonlySet<string> = new Set([TASK_TOOL_NAME, BOARD_TOOL_NAME]);
@@ -143,10 +143,11 @@ export function toolGateExtension(deps: ToolGateDependencies, operatorPolicy: Op
 		hooks: [
 			hook(ToolTask, {
 				beforeTool: async (call) => {
-					if (UNGATED_TOOL_NAMES.has(call.name)) return undefined;
 					const toolArguments = stringArguments(call.arguments);
-					const authorityVerdict = await evaluateModelToolRequest(deps, call.name, toolArguments);
-					if (!authorityVerdict.allowed) return { block: authorityVerdict.reason };
+					if (!UNGATED_TOOL_NAMES.has(call.name)) {
+						const authorityVerdict = await evaluateModelToolRequest(deps, call.name, toolArguments);
+						if (!authorityVerdict.allowed) return { block: authorityVerdict.reason };
+					}
 					const operatorVerdict = await operatorPolicy.decide(call.name, toolArguments);
 					return operatorVerdict.allowed ? undefined : { block: operatorVerdict.reason };
 				},
