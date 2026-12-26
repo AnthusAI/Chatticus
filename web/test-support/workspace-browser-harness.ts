@@ -127,7 +127,7 @@ async function main(): Promise<void> {
     await command("Page.reload");
     for (let attempt = 0; pageLoadCount === previousLoadCount && attempt < 100; attempt++) await delay(30);
     assert.ok(pageLoadCount > previousLoadCount, "Reload did not finish");
-    await until(`document.querySelector('.workspace-shell') && document.querySelector('[aria-label="Resize sidebar"]')`, "The reloaded workspace did not finish mounting");
+    await until(`document.querySelector('.workspace-shell') !== null && document.querySelector('[aria-label="Resize sidebar"]') !== null`, "The reloaded workspace did not finish mounting");
     await settleFrames();
   }
   async function point(column: string): Promise<{ x: number; y: number }> {
