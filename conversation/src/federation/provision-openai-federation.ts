@@ -24,6 +24,20 @@ export type OpenAiAdminClient = {
 
 type Page = { readonly data: readonly Record<string, unknown>[]; readonly has_more?: boolean; readonly last_id?: string };
 
+const WOULD_BE_CREATED = "(would be created)";
+
+/**
+ * A client that reads from OpenAI and answers every write with a placeholder, so a dry run lists everything a real run would
+ * create, including what depends on objects that do not exist yet.
+ */
+export function createDryRunClient(client: OpenAiAdminClient): OpenAiAdminClient {
+	return {
+		get: async (path) => (path.includes(WOULD_BE_CREATED) ? { data: [] } : client.get(path)),
+		post: async () => ({ id: WOULD_BE_CREATED }),
+		delete: async () => ({}),
+	};
+}
+
 export function createOpenAiAdminClient(adminKey: string, fetchImplementation: typeof fetch = fetch): OpenAiAdminClient {
 	const send = async (method: string, path: string, body?: unknown): Promise<unknown> => {
 		const response = await fetchImplementation(`${OPENAI_ADMIN_BASE_URL}${path}`, {
@@ -73,17 +87,22 @@ async function ensureIdentityProvider(client: OpenAiAdminClient, issuerUrl: stri
 async function ensureServiceAccount(client: OpenAiAdminClient, projectId: string, name: string, actions: string[]): Promise<string> {
 	const accounts = await listAll(client, `/organization/projects/${projectId}/service_accounts`);
 	const existing = accounts.find((account) => account.name === name);
-	if (existing !== undefined) return String(existing.id);
-	const created = (await client.post(`/organization/projects/${projectId}/service_accounts`, { name })) as {
-		id: string;
-		api_key?: { id?: string };
-	};
-	actions.push(`created service account ${created.id}`);
-	if (created.api_key?.id !== undefined) {
-		await client.delete(`/organization/projects/${projectId}/api_keys/${created.api_key.id}`);
-		actions.push("deleted the API key that came with the new service account");
+	let serviceAccountId: string;
+	if (existing !== undefined) {
+		serviceAccountId = String(existing.id);
+	} else {
+		const created = (await client.post(`/organization/projects/${projectId}/service_accounts`, { name })) as { id: string };
+		serviceAccountId = created.id;
+		actions.push(`created service account ${serviceAccountId}`);
 	}
-	return created.id;
+	const apiKeys = await listAll(client, `/organization/projects/${projectId}/api_keys`);
+	for (const apiKey of apiKeys) {
+		const owner = apiKey.owner as { service_account?: { id?: string } } | undefined;
+		if (owner?.service_account?.id !== serviceAccountId) continue;
+		await client.delete(`/organization/projects/${projectId}/api_keys/${String(apiKey.id)}`);
+		actions.push(`deleted an API key of service account ${serviceAccountId}`);
+	}
+	return serviceAccountId;
 }
 
 async function ensureFederationRules(
@@ -107,9 +126,10 @@ async function ensureFederationRules(
 			continue;
 		}
 		const matchers = existing.attribute_matchers as { sub?: string } | undefined;
-		if (matchers?.sub !== roleArn || existing.service_account_id !== serviceAccountId) {
-			await client.post(`${rulesPath}/${String(existing.id)}`, { attribute_matchers: wanted.attribute_matchers, enabled: true });
-			actions.push(`updated rule ${name}`);
+		if (matchers?.sub !== roleArn || existing.service_account_id !== serviceAccountId || existing.project_id !== projectId) {
+			await client.delete(`${rulesPath}/${String(existing.id)}`);
+			await client.post(rulesPath, { name, enabled: true, ...wanted });
+			actions.push(`replaced rule ${name} because it pointed somewhere else`);
 		}
 	}
 }

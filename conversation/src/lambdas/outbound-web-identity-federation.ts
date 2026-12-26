@@ -21,9 +21,28 @@ export type OutboundFederationParameterWriter = Pick<SSMClient, "send">;
 
 const PHYSICAL_RESOURCE_ID = "outbound-web-identity-federation";
 
+function isNamed(error: unknown, name: string): boolean {
+	return error instanceof Error && error.name === name;
+}
+
 async function currentIssuer(iam: OutboundFederationIdentityService): Promise<string | null> {
-	const info = await iam.send(new GetOutboundWebIdentityFederationInfoCommand({}));
-	return info.JwtVendingEnabled === true && info.IssuerIdentifier ? info.IssuerIdentifier : null;
+	try {
+		const info = await iam.send(new GetOutboundWebIdentityFederationInfoCommand({}));
+		return info.JwtVendingEnabled === true && info.IssuerIdentifier ? info.IssuerIdentifier : null;
+	} catch (error) {
+		if (isNamed(error, "FeatureDisabledException")) return null;
+		throw error;
+	}
+}
+
+async function enableAndReadIssuer(iam: OutboundFederationIdentityService): Promise<string | null> {
+	try {
+		const enabled = await iam.send(new EnableOutboundWebIdentityFederationCommand({}));
+		return enabled.IssuerIdentifier ?? (await currentIssuer(iam));
+	} catch (error) {
+		if (isNamed(error, "FeatureEnabledException")) return currentIssuer(iam);
+		throw error;
+	}
 }
 
 /**
@@ -39,10 +58,7 @@ export function createOutboundFederationHandler(
 	return async (event) => {
 		if (event.RequestType === "Delete") return { PhysicalResourceId: event.PhysicalResourceId ?? PHYSICAL_RESOURCE_ID };
 		let issuer = await currentIssuer(iam);
-		if (issuer === null) {
-			const enabled = await iam.send(new EnableOutboundWebIdentityFederationCommand({}));
-			issuer = enabled.IssuerIdentifier ?? (await currentIssuer(iam));
-		}
+		if (issuer === null) issuer = await enableAndReadIssuer(iam);
 		if (issuer === null) throw new Error("Outbound web identity federation is not enabled and no issuer was returned.");
 		await ssm.send(
 			new PutParameterCommand({ Name: event.ResourceProperties.IssuerParameterName, Value: issuer, Type: "String", Overwrite: true }),

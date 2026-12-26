@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { provisionOpenAiFederation, type OpenAiAdminClient } from "../src/federation/provision-openai-federation.ts";
+import { createDryRunClient, provisionOpenAiFederation, type OpenAiAdminClient } from "../src/federation/provision-openai-federation.ts";
 
 function fakeOpenAi() {
 	const providers: Record<string, unknown>[] = [];
 	const serviceAccounts: Record<string, unknown>[] = [];
+	const apiKeys: Record<string, unknown>[] = [];
 	const rules: Record<string, unknown>[] = [];
 	const deletedApiKeys: string[] = [];
 	let counter = 0;
@@ -13,6 +14,7 @@ function fakeOpenAi() {
 			if (path.startsWith("/organization/workload_identity_providers?")) return { data: providers };
 			if (path.includes("/federation_rules?")) return { data: rules };
 			if (path.includes("/service_accounts?")) return { data: serviceAccounts };
+			if (path.includes("/api_keys?")) return { data: apiKeys };
 			throw new Error(`unexpected GET ${path}`);
 		},
 		async post(path, body) {
@@ -25,7 +27,8 @@ function fakeOpenAi() {
 			if (path.endsWith("/service_accounts")) {
 				const account = { id: nextId("svc"), name: payload.name };
 				serviceAccounts.push(account);
-				return { ...account, api_key: { id: nextId("key"), value: "sk-never-kept" } };
+				apiKeys.push({ id: nextId("key"), owner: { service_account: { id: account.id } } });
+				return account;
 			}
 			if (path.endsWith("/federation_rules")) {
 				const rule = { id: nextId("rule"), ...payload };
@@ -38,11 +41,16 @@ function fakeOpenAi() {
 			return existing;
 		},
 		async delete(path) {
+			if (path.includes("/federation_rules/")) {
+				rules.splice(rules.findIndex((rule) => path.endsWith(`/${String(rule.id)}`)), 1);
+				return {};
+			}
 			deletedApiKeys.push(path);
+			apiKeys.splice(apiKeys.findIndex((key) => path.endsWith(`/${String(key.id)}`)), 1);
 			return {};
 		},
 	};
-	return { client, providers, serviceAccounts, rules, deletedApiKeys };
+	return { client, providers, serviceAccounts, rules, apiKeys, deletedApiKeys };
 }
 
 const ENVIRONMENTS = [
@@ -63,7 +71,6 @@ describe("provisionOpenAiFederation", () => {
 		]);
 		expect(fake.deletedApiKeys).toHaveLength(2);
 		expect(results.map((result) => result.serviceAccountId)).toEqual(fake.serviceAccounts.map((account) => account.id));
-		expect(JSON.stringify(results)).not.toContain("sk-never-kept");
 	});
 
 	it("changes nothing when run again", async () => {
@@ -76,11 +83,37 @@ describe("provisionOpenAiFederation", () => {
 		expect(again.flatMap((result) => result.actions)).toEqual([]);
 	});
 
+	it("deletes an API key left behind by an earlier run that stopped early", async () => {
+		const fake = fakeOpenAi();
+		await provisionOpenAiFederation(fake.client, "proj_1", ENVIRONMENTS);
+		fake.apiKeys.push({ id: "key_left", owner: { service_account: { id: fake.serviceAccounts[0]!.id } } });
+		await provisionOpenAiFederation(fake.client, "proj_1", ENVIRONMENTS);
+		expect(fake.apiKeys).toEqual([]);
+	});
+
+	it("replaces a rule that maps to the wrong service account", async () => {
+		const fake = fakeOpenAi();
+		await provisionOpenAiFederation(fake.client, "proj_1", ENVIRONMENTS);
+		fake.rules[0]!.service_account_id = "svc_wrong";
+		await provisionOpenAiFederation(fake.client, "proj_1", ENVIRONMENTS);
+		expect(fake.rules).toHaveLength(3);
+		expect(fake.rules.some((rule) => rule.service_account_id === "svc_wrong")).toBe(false);
+	});
+
+	it("lists everything it would create in a dry run and creates nothing", async () => {
+		const fake = fakeOpenAi();
+		const results = await provisionOpenAiFederation(createDryRunClient(fake.client), "proj_1", ENVIRONMENTS);
+		expect(fake.providers).toEqual([]);
+		expect(fake.rules).toEqual([]);
+		expect(results.flatMap((result) => result.actions).filter((action) => action.startsWith("created rule"))).toHaveLength(3);
+	});
+
 	it("repairs a rule that points at the wrong role", async () => {
 		const fake = fakeOpenAi();
 		await provisionOpenAiFederation(fake.client, "proj_1", ENVIRONMENTS);
 		(fake.rules[0]!.attribute_matchers as { sub: string }).sub = "arn:aws:iam::1:role/other";
 		await provisionOpenAiFederation(fake.client, "proj_1", ENVIRONMENTS);
-		expect((fake.rules[0]!.attribute_matchers as { sub: string }).sub).toBe("arn:aws:iam::1:role/dev-front");
+		const repaired = fake.rules.find((rule) => rule.name === "chatticus-development-dev-front");
+		expect((repaired!.attribute_matchers as { sub: string }).sub).toBe("arn:aws:iam::1:role/dev-front");
 	});
 });
