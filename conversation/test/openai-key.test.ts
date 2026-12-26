@@ -1,20 +1,45 @@
 import type { GetParameterCommand } from "@aws-sdk/client-ssm";
 import { describe, expect, it } from "vitest";
-import { ensureFreshOpenAiApiKey, OPENAI_API_KEY_MAXIMUM_AGE_MILLISECONDS, refreshOpenAiApiKey } from "../src/lambdas/openai-key.ts";
+import { ensureFreshOpenAiApiKey, OPENAI_FEDERATION_AUDIENCE, OPENAI_API_KEY_MAXIMUM_AGE_MILLISECONDS, refreshOpenAiApiKey } from "../src/lambdas/openai-key.ts";
 
-function fakeReader(initialValue: string | undefined) {
+function fakeReader(initialValue: string | undefined, valuesByName: Record<string, string> = {}) {
 	const names: string[] = [];
 	const state = { value: initialValue, failing: false };
 	return {
 		names,
 		state,
 		async send(command: GetParameterCommand) {
-			names.push(command.input.Name ?? "");
+			const name = command.input.Name ?? "";
+			names.push(name);
 			if (state.failing) throw new Error("ssm unavailable");
+			if (name in valuesByName) return { Parameter: { Value: valuesByName[name] } };
+			if (name.startsWith("/federation/")) throw Object.assign(new Error("not found"), { name: "ParameterNotFound" });
 			return { Parameter: state.value === undefined ? undefined : { Value: state.value } };
 		},
 	};
 }
+
+function fakeFederation(accessTokens: string[], expiresIn = 3600) {
+	const requests: { url: string; body: Record<string, string> }[] = [];
+	let subjectTokensIssued = 0;
+	return {
+		requests,
+		dependencies: () => ({
+			subjectToken: async () => `subject-${++subjectTokensIssued}`,
+			fetch: (async (input: unknown, init?: { body?: string }) => {
+				requests.push({ url: String(input), body: JSON.parse(init?.body ?? "{}") });
+				return new Response(JSON.stringify({ access_token: accessTokens[requests.length - 1], expires_in: expiresIn }), { status: 200 });
+			}) as unknown as typeof fetch,
+		}),
+	};
+}
+
+const FEDERATION_ENVIRONMENT = () => ({
+	OPENAI_API_KEY_PARAMETER: "/k",
+	OPENAI_IDENTITY_PROVIDER_ID_PARAMETER: "/federation/provider",
+	OPENAI_SERVICE_ACCOUNT_ID_PARAMETER: "/federation/account",
+});
+const FEDERATION_VALUES = { "/federation/provider": "idp_1", "/federation/account": "svc_1" };
 
 describe("refreshOpenAiApiKey", () => {
 	it("reads the parameter and reports a change", async () => {
@@ -65,5 +90,53 @@ describe("ensureFreshOpenAiApiKey", () => {
 		const reader = fakeReader("first");
 		reader.state.failing = true;
 		await expect(ensureFreshOpenAiApiKey({ OPENAI_API_KEY_PARAMETER: "/k" }, reader, 0)).rejects.toThrow("ssm unavailable");
+	});
+});
+
+describe("federation", () => {
+	it("trades the AWS identity for an access token and holds it as the credential", async () => {
+		const environment: Record<string, string | undefined> = FEDERATION_ENVIRONMENT();
+		const federation = fakeFederation(["access-one"]);
+		const changed = await refreshOpenAiApiKey(environment, fakeReader("stored", FEDERATION_VALUES), 0, federation.dependencies);
+		expect(changed).toBe(true);
+		expect(environment.OPENAI_API_KEY).toBe("access-one");
+		expect(federation.requests).toEqual([
+			{
+				url: "https://auth.openai.com/oauth/token",
+				body: {
+					grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
+					subject_token: "subject-1",
+					subject_token_type: "urn:ietf:params:oauth:token-type:jwt",
+					identity_provider_id: "idp_1",
+					service_account_id: "svc_1",
+				},
+			},
+		]);
+		expect(OPENAI_FEDERATION_AUDIENCE).toBe("https://api.openai.com/v1");
+	});
+
+	it("renews the access token once half its lifetime has passed", async () => {
+		const environment: Record<string, string | undefined> = FEDERATION_ENVIRONMENT();
+		const federation = fakeFederation(["access-one", "access-two"], 3600);
+		const reader = fakeReader("stored", FEDERATION_VALUES);
+		await ensureFreshOpenAiApiKey(environment, reader, 0, federation.dependencies);
+		await ensureFreshOpenAiApiKey(environment, reader, 1799 * 1000, federation.dependencies);
+		expect(environment.OPENAI_API_KEY).toBe("access-one");
+		await ensureFreshOpenAiApiKey(environment, reader, 1800 * 1000, federation.dependencies);
+		expect(environment.OPENAI_API_KEY).toBe("access-two");
+	});
+
+	it("uses the stored key while the federation parameters are not set yet", async () => {
+		const environment: Record<string, string | undefined> = FEDERATION_ENVIRONMENT();
+		const federation = fakeFederation(["never"]);
+		await refreshOpenAiApiKey(environment, fakeReader("stored"), 0, federation.dependencies);
+		expect(environment.OPENAI_API_KEY).toBe("stored");
+		expect(federation.requests).toEqual([]);
+	});
+
+	it("fails when OpenAI refuses the exchange and nothing was held", async () => {
+		const environment: Record<string, string | undefined> = FEDERATION_ENVIRONMENT();
+		const refusing = () => ({ subjectToken: async () => "s", fetch: (async () => new Response("{}", { status: 403 })) as unknown as typeof fetch });
+		await expect(refreshOpenAiApiKey(environment, fakeReader("stored", FEDERATION_VALUES), 0, refusing)).rejects.toThrow("answered 403");
 	});
 });

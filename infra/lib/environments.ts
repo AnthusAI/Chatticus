@@ -242,6 +242,18 @@ export function openAiApiKeyLabelParameterName(
   return `${openAiApiKeyParameterName(environment)}-label`;
 }
 
+export function openAiIdentityProviderIdParameterName(
+  environment: ChatticusCloudEnvironment,
+): string {
+  return `${thinTurnParameterPrefix(environment)}/openai-identity-provider-id`;
+}
+
+export function openAiServiceAccountIdParameterName(
+  environment: ChatticusCloudEnvironment,
+): string {
+  return `${thinTurnParameterPrefix(environment)}/openai-service-account-id`;
+}
+
 export function invokeKeySecretArnParameterName(
   environment: ChatticusCloudEnvironment,
 ): string {

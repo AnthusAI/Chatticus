@@ -1,4 +1,28 @@
-# Model key rotation
+# Model credentials
+
+The target is no long-lived OpenAI key at all: each environment's functions trade their AWS identity for a short-lived OpenAI access token (OpenAI Workload Identity Federation). The stored key below is the fallback until an environment is switched over, and the way back if federation breaks.
+
+## OpenAI Federation
+
+How it works: the function's IAM role calls `sts:GetWebIdentityToken` (audience `https://api.openai.com/v1`, ES384, 300 seconds), posts that token to `https://auth.openai.com/oauth/token` as an OAuth token exchange naming the identity provider and service account, and receives an access token that is used as the bearer credential. The code is `conversation/src/lambdas/openai-key.ts`; it holds the token in `OPENAI_API_KEY` and renews it at half its lifetime, so Pi and the model gateway need no change and the code carries across a Pi upgrade.
+
+An environment uses federation when both SSM String parameters hold values, and the stored key otherwise:
+
+| What | SSM parameter |
+| --- | --- |
+| OpenAI identity provider id | `/chatticus/<environment>/thin-turn/openai-identity-provider-id` |
+| OpenAI service account id | `/chatticus/<environment>/thin-turn/openai-service-account-id` |
+
+One-time setup, from the owner's Mac (profile `chatticus-production`):
+
+1. Once per AWS account: `aws iam enable-outbound-web-identity-federation`. Note the issuer URL it prints.
+2. In OpenAI, create a workload identity provider with that issuer URL, audience `https://api.openai.com/v1`, and "Use uploaded JWKS" off.
+3. In OpenAI, create a project service account per environment and map it to that environment's function roles by the `sub` claim (the role ARN). Use one service account per environment so spend stays separate.
+4. Store the two ids in the parameters above, one pair per environment.
+
+Switching back: delete or blank either parameter; functions use the stored key within five minutes.
+
+# Stored key rotation
 
 Each environment (development, staging, production) has its own OpenAI key, created for Chatticus in the OpenAI project named Chatticus and named `chatticus-<environment>`. A key is never shared between environments and never copied from another project's `.env`.
 

@@ -251,6 +251,14 @@ describe("ControlPlaneStack", () => {
       JSON.stringify(policy.Properties.PolicyDocument).includes(`parameter${parameterName}`),
     );
     assert.equal(readers.length, 3);
+    for (const reader of readers) {
+      const document = JSON.stringify(reader.Properties.PolicyDocument);
+      assert.ok(document.includes("sts:GetWebIdentityToken"), "each reader may ask AWS for an identity token for OpenAI");
+      assert.ok(document.includes("https://api.openai.com/v1"), "and only for the OpenAI audience");
+    }
+    const variables = functionByDescription(development, "TurnRuns consumer").Environment.Variables;
+    assert.equal(variables.OPENAI_IDENTITY_PROVIDER_ID_PARAMETER, "/chatticus/development/thin-turn/openai-identity-provider-id");
+    assert.equal(variables.OPENAI_SERVICE_ACCOUNT_ID_PARAMETER, "/chatticus/development/thin-turn/openai-service-account-id");
   });
 
   it("consumes each queue with batch size 1 and reports start failures per item", () => {
