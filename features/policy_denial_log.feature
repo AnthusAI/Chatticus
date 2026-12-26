@@ -25,6 +25,19 @@ Feature: Refused calls are recorded for the people they affect
     When the bot runs the terminal command "ls -la"
     Then the call is denied
 
+  Scenario: A tool name the policy does not know is never written to the log as sent
+    Given a conversation with an operator policy
+    And denials are being recorded
+    When the bot calls the tool "a very long name the model made up"
+    Then one denial is recorded for the tool "unknown_tool" by the rule ""
+
+  Scenario: One turn cannot write more than 20 refusals
+    Given a conversation with an operator policy
+    And denials are being recorded
+    And the acting person is "none"
+    When the bot runs 30 terminal commands within the hour
+    Then 20 denials are recorded
+
   Scenario: An owner reads every refusal in the organization
     Given an organization with an owner and a member where the policy refused one call for each
     When the owner reads the policy denials

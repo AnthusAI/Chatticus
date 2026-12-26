@@ -34,11 +34,15 @@ Then("one denial is recorded for the tool {string} by the rule {string}", async 
 	const denials = await logOf(this).denials.list("anthus", { limit: 10 });
 	assert.equal(denials.length, 1);
 	assert.equal(denials[0]?.toolName, toolName);
-	assert.deepEqual(denials[0]?.ruleIdentifiers, [ruleIdentifier]);
+	assert.deepEqual(denials[0]?.ruleIdentifiers, ruleIdentifier === "" ? [] : [ruleIdentifier]);
 });
 
 Then("the recorded denial holds no part of the command", async function (this: ChatticusWorld) {
 	assert.ok(!JSON.stringify(await logOf(this).denials.list("anthus", { limit: 10 })).includes("secret"));
+});
+
+Then("{int} denials are recorded", async function (this: ChatticusWorld, count: number) {
+	assert.equal((await logOf(this).denials.list("anthus", { limit: 100 })).length, count);
 });
 
 Then("no denial is recorded", async function (this: ChatticusWorld) {

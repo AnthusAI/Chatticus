@@ -1,4 +1,4 @@
-import { type AttributeValue, DynamoDBClient, PutItemCommand, QueryCommand } from "@aws-sdk/client-dynamodb";
+import { type AttributeValue, DynamoDBClient, PutItemCommand, QueryCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb";
 
 /** One call the policy refused, as the owner's policy panel shows it. It never holds the call's arguments. */
 export type PolicyDenial = {
@@ -25,10 +25,14 @@ export interface PolicyDenialReader {
 	list(tenantId: string, options: { readonly actingUser?: string; readonly limit: number }): Promise<readonly PolicyDenial[]>;
 }
 
+/** The most refusals one turn can write, so a turn that is refused over and over cannot fill the log. */
+export const POLICY_DENIAL_LIMIT_PER_TURN = 20;
+
 /** How long a refusal stays readable. */
 export const POLICY_DENIAL_RETENTION_SECONDS = 30 * 24 * 60 * 60;
 
 const partitionKeyOf = (tenantId: string): string => `${tenantId}#policy-denials`;
+const memberPartitionKeyOf = (tenantId: string, actingUser: string): string => `${tenantId}#policy-denials#user#${actingUser}`;
 const sortKeyOf = (denial: PolicyDenial): string => `DN#${String(denial.occurredAtMilliseconds).padStart(15, "0")}#${denial.denialId}`;
 
 /** Refusals in the messaging table, newest first when read, expiring by the table's time to live. */
@@ -42,26 +46,50 @@ export class DynamoPolicyDenialStore implements PolicyDenialRecorder, PolicyDeni
 	}
 
 	async record(tenantId: string, denial: PolicyDenial): Promise<void> {
-		await this.client.send(
-			new PutItemCommand({
-				TableName: this.tableName,
-				Item: {
-					pk: { S: partitionKeyOf(tenantId) },
-					sk: { S: sortKeyOf(denial) },
-					denial_id: { S: denial.denialId },
-					bot_id: { S: denial.botId },
-					channel_id: { S: denial.channelId },
-					turn_id: { S: denial.turnId },
-					acting_user: { S: denial.actingUser },
-					layer: { S: denial.layer },
-					tool_name: { S: denial.toolName },
-					rule_identifiers: { L: denial.ruleIdentifiers.map((identifier) => ({ S: identifier })) },
-					reason: { S: denial.reason },
-					occurred_at_milliseconds: { N: String(denial.occurredAtMilliseconds) },
-					expires_at: { N: String(Math.floor(denial.occurredAtMilliseconds / 1000) + POLICY_DENIAL_RETENTION_SECONDS) },
-				},
-			}),
-		);
+		if (!(await this.takeTurnAllowance(tenantId, denial))) return;
+		const expiresAt = String(Math.floor(denial.occurredAtMilliseconds / 1000) + POLICY_DENIAL_RETENTION_SECONDS);
+		const attributes = {
+			sk: { S: sortKeyOf(denial) },
+			denial_id: { S: denial.denialId },
+			bot_id: { S: denial.botId },
+			channel_id: { S: denial.channelId },
+			turn_id: { S: denial.turnId },
+			acting_user: { S: denial.actingUser },
+			layer: { S: denial.layer },
+			tool_name: { S: denial.toolName },
+			rule_identifiers: { L: denial.ruleIdentifiers.map((identifier) => ({ S: identifier })) },
+			reason: { S: denial.reason },
+			occurred_at_milliseconds: { N: String(denial.occurredAtMilliseconds) },
+			expires_at: { N: expiresAt },
+		};
+		await this.client.send(new PutItemCommand({ TableName: this.tableName, Item: { pk: { S: partitionKeyOf(tenantId) }, ...attributes } }));
+		if (denial.actingUser !== "") {
+			await this.client.send(
+				new PutItemCommand({ TableName: this.tableName, Item: { pk: { S: memberPartitionKeyOf(tenantId, denial.actingUser) }, ...attributes } }),
+			);
+		}
+	}
+
+	private async takeTurnAllowance(tenantId: string, denial: PolicyDenial): Promise<boolean> {
+		try {
+			await this.client.send(
+				new UpdateItemCommand({
+					TableName: this.tableName,
+					Key: { pk: { S: `${tenantId}#policy-denial-counts` }, sk: { S: `TURN#${denial.turnId}` } },
+					UpdateExpression: "ADD denial_count :one SET expires_at = :expiresAt",
+					ConditionExpression: "attribute_not_exists(denial_count) OR denial_count < :limit",
+					ExpressionAttributeValues: {
+						":one": { N: "1" },
+						":limit": { N: String(POLICY_DENIAL_LIMIT_PER_TURN) },
+						":expiresAt": { N: String(Math.floor(denial.occurredAtMilliseconds / 1000) + POLICY_DENIAL_RETENTION_SECONDS) },
+					},
+				}),
+			);
+			return true;
+		} catch (error) {
+			if (error instanceof Error && error.name === "ConditionalCheckFailedException") return false;
+			throw error;
+		}
 	}
 
 	async list(tenantId: string, options: { readonly actingUser?: string; readonly limit: number }): Promise<readonly PolicyDenial[]> {
@@ -72,14 +100,14 @@ export class DynamoPolicyDenialStore implements PolicyDenialRecorder, PolicyDeni
 				new QueryCommand({
 					TableName: this.tableName,
 					KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
-					ExpressionAttributeValues: { ":pk": { S: partitionKeyOf(tenantId) }, ":prefix": { S: "DN#" } },
+					ExpressionAttributeValues: { ":pk": { S: options.actingUser === undefined ? partitionKeyOf(tenantId) : memberPartitionKeyOf(tenantId, options.actingUser) }, ":prefix": { S: "DN#" } },
+					Limit: options.limit,
 					ScanIndexForward: false,
 					ExclusiveStartKey: exclusiveStartKey,
 				}),
 			);
 			for (const item of response.Items ?? []) {
 				const actingUser = item["acting_user"]?.S ?? "";
-				if (options.actingUser !== undefined && actingUser !== options.actingUser) continue;
 				denials.push({
 					denialId: item["denial_id"]?.S ?? "",
 					botId: item["bot_id"]?.S ?? "",
@@ -107,6 +135,8 @@ export class InMemoryPolicyDenialStore implements PolicyDenialRecorder, PolicyDe
 
 	async record(tenantId: string, denial: PolicyDenial): Promise<void> {
 		if (this.failRecords) throw new Error("The denial store is unavailable.");
+		const turnCount = (this.denialsByTenant.get(tenantId) ?? []).filter((existing) => existing.turnId === denial.turnId).length;
+		if (turnCount >= POLICY_DENIAL_LIMIT_PER_TURN) return;
 		this.denialsByTenant.set(tenantId, [...(this.denialsByTenant.get(tenantId) ?? []), denial]);
 	}
 

@@ -5,7 +5,7 @@ import {
 	type PolicyHistoryScope,
 	type PolicyHistoryStore,
 } from "./policy-history-store.ts";
-import { actionIdentifierOfTool, buildToolActionSchema, contextInputOfCall, loggedInputOfCall, type OperatorFacts, operatorContextOf, POLICY_NAMESPACE } from "./tool-action-schema.ts";
+import { actionIdentifierOfTool, buildToolActionSchema, DOGWOOD_TOOL_INPUT_FIELDS, contextInputOfCall, loggedInputOfCall, type OperatorFacts, operatorContextOf, POLICY_NAMESPACE } from "./tool-action-schema.ts";
 import type { PolicyDenialRecorder } from "./policy-denial-store.ts";
 import { recordOperatorPolicyUnavailableMetric } from "../../turn/turn-outcome-metric.ts";
 
@@ -28,6 +28,9 @@ export type OperatorPolicyDeciderDependencies = {
 	readonly denials?: PolicyDenialRecorder;
 	readonly newDenialIdentifier?: () => string;
 };
+
+/** What the denial log says in place of a tool name the policy does not know, because that name came from the model or a container. */
+export const UNKNOWN_TOOL_NAME_IN_DENIAL_LOG = "unknown_tool";
 
 /** The reason given when the policy could not reach a decision. */
 export const POLICY_UNAVAILABLE_REASON = "Blocked by organization policy: the policy could not be evaluated, so the call was not allowed.";
@@ -86,7 +89,7 @@ export class OperatorPolicyDecider {
 				turnId,
 				actingUser,
 				layer: "operator",
-				toolName,
+				toolName: Object.hasOwn(DOGWOOD_TOOL_INPUT_FIELDS, toolName) ? toolName : UNKNOWN_TOOL_NAME_IN_DENIAL_LOG,
 				ruleIdentifiers: verdict.ruleIdentifiers,
 				reason: verdict.reason,
 				occurredAtMilliseconds: now().getTime(),
