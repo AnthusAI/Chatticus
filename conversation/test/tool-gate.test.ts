@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { APPROVAL_REQUIRED_REASON, evaluateModelToolRequest, requestedCapabilityForModelTool } from "../src/pi/gate.ts";
+import { approvalRequiredReason, evaluateModelToolRequest, requestedCapabilityForModelTool } from "../src/pi/gate.ts";
 import { MemberStanding } from "../src/policy/authorization-ceiling.ts";
 import { householdConversationGrant, parseGrantTable } from "../src/policy/capability-policy.ts";
 import { decodeGrant, encodeGrant, encodeGrantText } from "../src/store/codecs/grant.ts";
@@ -63,7 +63,7 @@ describe("evaluateModelToolRequest", () => {
 		});
 		expect(await evaluateModelToolRequest(gateFor(grant), "send", { recipient: "alex@example.com", body: "hi" })).toEqual({
 			allowed: false,
-			reason: APPROVAL_REQUIRED_REASON,
+			reason: approvalRequiredReason("send"),
 		});
 	});
 });

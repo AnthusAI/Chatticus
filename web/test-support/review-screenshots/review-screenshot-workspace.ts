@@ -95,6 +95,19 @@ const planningReplyActivity: ToolActivityItem[] = [
     output_truncated: false,
     duration_ms: 12,
   },
+  {
+    call_id: "call-purchase-lamp",
+    tool: "purchase",
+    summary: "Buy a desk lamp",
+    arguments: { item: "desk lamp" },
+    arguments_truncated: false,
+    ok: false,
+    result_summary: "Blocked",
+    output:
+      'Tool call blocked: Approval needed: "purchase" is a consequential action, and consequential actions need a person to approve the exact call (rule "consequential_actions_need_approval"). Approval is not available in this turn, so the call was not made.',
+    output_truncated: false,
+    duration_ms: 9,
+  },
 ];
 
 function messageOf(channelId: string, seq: number, fields: Partial<Message> & Pick<Message, "author_kind" | "author_id" | "body">): Message {
