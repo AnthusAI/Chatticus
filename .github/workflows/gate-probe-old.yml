@@ -1,13 +1,10 @@
-name: Gate test new
+name: Gate probe old
 
 # Runs from the base branch's copy of this file (pull_request_target) and never
 # checks out the pull request's code, so a pull request cannot weaken its own gate.
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened]
-    branches: [claude/gate-test-base]
-  issue_comment:
-    types: [created]
+  push:
+    branches: [claude/gate-test-head]
 
 permissions:
   contents: read
@@ -15,7 +12,7 @@ permissions:
   actions: write
 
 concurrency:
-  group: independent-review-${{ github.event.pull_request.number || github.event.issue.number }}
+  group: independent-review-${{ github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -24,16 +21,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Fetch the base branch's gate script and path list
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-          BASE_COMMIT: ${{ github.event.pull_request.base.sha }}
-        run: |
-          mkdir -p "${RUNNER_TEMP}/gate"
-          for file in .github/scripts/independent-review-gate.mjs .github/independent-review-paths.txt; do
-            gh api "repos/${REPOSITORY}/contents/${file}?ref=${BASE_COMMIT}" -H "Accept: application/vnd.github.raw" > "${RUNNER_TEMP}/gate/$(basename "${file}")"
-          done
+      - name: Check out the base branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
 
       - name: Evaluate the independent review gate
         env:
@@ -41,8 +33,8 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           PULL_REQUEST_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_COMMIT: ${{ github.event.pull_request.head.sha }}
-          PATH_LIST_FILE: ${{ runner.temp }}/gate/independent-review-paths.txt
-        run: node "${RUNNER_TEMP}/gate/independent-review-gate.mjs"
+          PATH_LIST_FILE: .github/independent-review-paths.txt
+        run: node .github/scripts/independent-review-gate.mjs
 
   recheck_after_review_comment:
     if: >-
