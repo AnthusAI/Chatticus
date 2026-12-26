@@ -6,6 +6,17 @@ export type ToolCardKind = "command" | "write" | "edit" | "generic" | "more";
 
 export type PolicyBlock = { ruleIdentifiers: string[] };
 
+export type ApprovalBlock = { toolName: string; ruleIdentifier: string };
+
+const APPROVAL_BLOCK_PATTERN = /Approval needed: "([^"]+)" is a consequential action.*?\(rule "([^"]+)"\)/;
+
+/** Recognise a tool result that stopped for a person's approval, and the tool and rule that asked. */
+export function parseApprovalBlock(output: string | null): ApprovalBlock | null {
+  if (output === null) return null;
+  const match = APPROVAL_BLOCK_PATTERN.exec(output);
+  return match === null ? null : { toolName: match[1] as string, ruleIdentifier: match[2] as string };
+}
+
 const POLICY_BLOCK_PATTERN = /Blocked by organization policy(?: rule ((?:"[^"]+"(?:, )?)+)\.|:)/;
 
 /** Recognise a tool result the operator policy blocked, and the rules that decided it. */
@@ -31,6 +42,7 @@ export type ToolCardModel = {
   outputTruncated: boolean;
   openByDefault: boolean;
   policyBlock: PolicyBlock | null;
+  approvalBlock: ApprovalBlock | null;
 };
 
 export type ActivityPhase =
@@ -91,7 +103,7 @@ function toolNameOf(event: TurnEvent): string {
   return nonEmpty(event.tool) ?? "";
 }
 
-type MutableCard = Omit<ToolCardModel, "openByDefault" | "label" | "kind" | "policyBlock"> & { resultSeen: boolean };
+type MutableCard = Omit<ToolCardModel, "openByDefault" | "label" | "kind" | "policyBlock" | "approvalBlock"> & { resultSeen: boolean };
 
 function newCard(callId: string, tool: string): MutableCard {
   return {
@@ -128,6 +140,7 @@ function finishCard(card: MutableCard): ToolCardModel {
     outputTruncated: card.outputTruncated,
     openByDefault: card.status === "failed",
     policyBlock: parsePolicyBlock(card.output),
+    approvalBlock: parseApprovalBlock(card.output),
   };
 }
 

@@ -110,6 +110,7 @@ function card(tool: string, path: string, status: ToolCardModel["status"] = "ok"
     outputTruncated: false,
     openByDefault: false,
     policyBlock: null,
+    approvalBlock: null,
   };
 }
 

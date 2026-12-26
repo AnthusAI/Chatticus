@@ -49,8 +49,12 @@ export interface OperatorPolicyLayer {
 /** The gate's answer for one call. */
 export type ToolGateVerdict = { readonly allowed: true } | { readonly allowed: false; readonly reason: string };
 
-/** The reason the gate gives when a consequential call needs a human's approval of its exact arguments. */
-export const APPROVAL_REQUIRED_REASON = "immutable approval required";
+/** The rule that asks for a person's approval of a consequential call; the chat shows it on the approval card. */
+export const APPROVAL_RULE_IDENTIFIER = "consequential_actions_need_approval";
+
+/** The reason the gate gives when a consequential call needs a human's approval of its exact arguments. It names the tool and the rule that asked. */
+export const approvalRequiredReason = (toolName: string): string =>
+	`Approval needed: "${toolName}" is a consequential action, and consequential actions need a person to approve the exact call (rule "${APPROVAL_RULE_IDENTIFIER}"). Approval is not available in this turn, so the call was not made.`;
 
 /**
  * Map one model tool call to the capability it asks for.
@@ -111,7 +115,7 @@ export async function evaluateModelToolRequest(
 		);
 	} catch (error) {
 		if (error instanceof CapabilitySinkApprovalRequired) {
-			return { allowed: false, reason: APPROVAL_REQUIRED_REASON };
+			return { allowed: false, reason: approvalRequiredReason(toolName) };
 		}
 		if (error instanceof CapabilitySinkDenied || error instanceof MemberStandingRequiredError) {
 			return { allowed: false, reason: error.message };

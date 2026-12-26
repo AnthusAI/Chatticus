@@ -2,6 +2,7 @@ import type { Message, ToolActivityItem } from "./protocol";
 import {
   describeTool,
   EMPTY_TURN_ACTIVITY,
+  parseApprovalBlock,
   parsePolicyBlock,
   type ToolCardModel,
   type ToolCardStatus,
@@ -38,6 +39,7 @@ function cardFromActivityItem(item: ToolActivityItem, index: number): ToolCardMo
     outputTruncated: item.output_truncated === true,
     openByDefault: status === "failed",
     policyBlock: parsePolicyBlock(typeof item.output === "string" ? item.output : null),
+    approvalBlock: parseApprovalBlock(typeof item.output === "string" ? item.output : null),
   };
 }
 

@@ -270,6 +270,21 @@ describe("policy blocks", () => {
     assert.deepEqual(card.policyBlock, { ruleIdentifiers: [] });
   });
 
+  it("recognises a call that stopped for approval and names the tool and the rule", () => {
+    const [card] = reduceTurnActivity([
+      event("tool.call", 1, { call_id: "c1", tool: "purchase", summary: "Buy a desk lamp" }),
+      event("tool.result", 2, {
+        call_id: "c1",
+        tool: "purchase",
+        ok: false,
+        output:
+          'Tool call blocked: Approval needed: "purchase" is a consequential action, and consequential actions need a person to approve the exact call (rule "consequential_actions_need_approval"). Approval is not available in this turn, so the call was not made.',
+      }),
+    ]).tools;
+    assert.deepEqual(card.approvalBlock, { toolName: "purchase", ruleIdentifier: "consequential_actions_need_approval" });
+    assert.equal(card.policyBlock, null);
+  });
+
   it("does not treat an ordinary failure as a policy block", () => {
     const [card] = reduceTurnActivity(failedCallTurn).tools;
     assert.equal(card.policyBlock, null);
