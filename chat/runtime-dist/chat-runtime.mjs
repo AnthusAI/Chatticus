@@ -1,6 +1,6 @@
 // conversation/src/runtime/site-hosted-chat.ts
 import { randomUUID as randomUUID3 } from "node:crypto";
-import { DynamoDBClient as DynamoDBClient4 } from "@aws-sdk/client-dynamodb";
+import { DynamoDBClient as DynamoDBClient5 } from "@aws-sdk/client-dynamodb";
 import { S3Client } from "@aws-sdk/client-s3";
 import { SQSClient } from "@aws-sdk/client-sqs";
 import { SSMClient as SSMClient2 } from "@aws-sdk/client-ssm";
@@ -7211,6 +7211,18 @@ when temporal {
     )) > 3
 };
 
+@id("outsiders_cannot_run_terminal")
+forbid(principal, action == Tactus::Action::"tool.run_terminal", resource)
+when { context.operator.role != "owner" && context.operator.role != "member" };
+
+@id("cap_terminal_commands_per_hour")
+forbid(principal, action == Tactus::Action::"tool.run_terminal", resource)
+when temporal {
+    (count for (t: Timepoint). where (
+        formerly within 1h (Tactus::Action::"tool.run_terminal"::request{ input.program: * } && tp(t))
+    )) > 300
+};
+
 @id("cap_browses_per_hour")
 forbid(principal, action == Tactus::Action::"tool.browse", resource)
 when temporal {
@@ -7285,8 +7297,9 @@ var DOGWOOD_TOOL_INPUT_FIELDS = {
   write_workspace: [{ name: "path", required: true }],
   edit_workspace: [{ name: "path", required: true }],
   run_terminal: [
-    { name: "command", required: true },
-    { name: "cwd", required: false }
+    { name: "command", required: false },
+    { name: "cwd", required: false },
+    { name: "program", required: false }
   ],
   browse: [{ name: "url", required: true }],
   request_computer_capability: [
@@ -7299,6 +7312,59 @@ var DOGWOOD_TOOL_INPUT_FIELDS = {
     { name: "origin", required: false }
   ]
 };
+var ARGUMENTS_NEVER_STORED = {
+  run_terminal: ["command", "cwd"]
+};
+var KNOWN_PROGRAM_NAMES = /* @__PURE__ */ new Set([
+  "awk",
+  "bash",
+  "cat",
+  "cd",
+  "chmod",
+  "cp",
+  "curl",
+  "cut",
+  "date",
+  "diff",
+  "echo",
+  "env",
+  "find",
+  "git",
+  "grep",
+  "gzip",
+  "head",
+  "jq",
+  "ls",
+  "make",
+  "mkdir",
+  "mv",
+  "node",
+  "npm",
+  "npx",
+  "pip",
+  "pip3",
+  "pnpm",
+  "python",
+  "python3",
+  "rm",
+  "sed",
+  "sh",
+  "sort",
+  "tail",
+  "tar",
+  "touch",
+  "uniq",
+  "unzip",
+  "wc",
+  "wget",
+  "yarn",
+  "zip"
+]);
+function programNameOfCommand(command) {
+  const firstWord = command.trim().split(/\s+/)[0] ?? "";
+  const baseName = firstWord.split("/").pop() ?? "";
+  return KNOWN_PROGRAM_NAMES.has(baseName) ? baseName : "other";
+}
 var MAXIMUM_LOGGED_ARGUMENT_CHARACTERS = 1e3;
 var operatorContextOf = (facts) => ({
   acting_user: facts.actingUser,
@@ -7321,7 +7387,7 @@ function buildToolActionSchema() {
 ${actions.join("\n")}
 }`;
 }
-function loggedInputOfCall(toolName, toolArguments) {
+function contextInputOfCall(toolName, toolArguments) {
   const fields = DOGWOOD_TOOL_INPUT_FIELDS[toolName];
   if (fields === void 0) return null;
   const input = {};
@@ -7329,6 +7395,13 @@ function loggedInputOfCall(toolName, toolArguments) {
     const value = toolArguments[field.name];
     if (value !== void 0) input[field.name] = value.slice(0, MAXIMUM_LOGGED_ARGUMENT_CHARACTERS);
   }
+  if (toolName === "run_terminal") input["program"] = programNameOfCommand(toolArguments["command"] ?? "");
+  return input;
+}
+function loggedInputOfCall(toolName, toolArguments) {
+  const input = contextInputOfCall(toolName, toolArguments);
+  if (input === null) return null;
+  for (const neverStored of ARGUMENTS_NEVER_STORED[toolName] ?? []) delete input[neverStored];
   return input;
 }
 
@@ -7572,6 +7645,7 @@ function recordOperatorPolicyUnavailableMetric() {
 }
 
 // conversation/src/policy/dogwood/operator-policy-decider.ts
+var UNKNOWN_TOOL_NAME_IN_DENIAL_LOG = "unknown_tool";
 var POLICY_UNAVAILABLE_REASON = "Blocked by organization policy: the policy could not be evaluated, so the call was not allowed.";
 var POLICY_UNKNOWN_TOOL_REASON = "Blocked by organization policy: this tool is not covered by the policy.";
 var blockedByRuleReason = (ruleIdentifiers) => `Blocked by organization policy rule ${ruleIdentifiers.map((identifier) => `"${identifier}"`).join(", ")}.`;
@@ -7595,21 +7669,53 @@ var OperatorPolicyDecider = class {
    * @returns Allowed, or denied with the reason and the ids of the rules that decided.
    */
   async decide(toolName, toolArguments) {
-    const input = loggedInputOfCall(toolName, toolArguments);
-    if (input === null) return { allowed: false, reason: POLICY_UNKNOWN_TOOL_REASON, ruleIdentifiers: [] };
+    const verdict = await this.decideWithoutRecordingDenial(toolName, toolArguments);
+    if (!verdict.allowed) await this.recordDenial(toolName, verdict);
+    return verdict;
+  }
+  async recordDenial(toolName, verdict) {
+    const { denials, newDenialIdentifier, scope, turnId, now: now2 } = this.dependencies;
+    if (denials === void 0 || newDenialIdentifier === void 0) return;
+    try {
+      const actingUser = await this.dependencies.resolveFacts().then((facts) => facts.actingUser, () => "");
+      await denials.record(scope.tenantId, {
+        denialId: newDenialIdentifier(),
+        botId: scope.botId,
+        channelId: scope.channelId,
+        turnId,
+        actingUser,
+        layer: "operator",
+        toolName: Object.hasOwn(DOGWOOD_TOOL_INPUT_FIELDS, toolName) ? toolName : UNKNOWN_TOOL_NAME_IN_DENIAL_LOG,
+        ruleIdentifiers: verdict.ruleIdentifiers,
+        reason: verdict.reason,
+        occurredAtMilliseconds: now2().getTime()
+      });
+    } catch (error) {
+      console.error(JSON.stringify({ event: "policy_denial_record_error", turn_id: turnId, error: String(error) }));
+    }
+  }
+  async decideWithoutRecordingDenial(toolName, toolArguments) {
+    const input = contextInputOfCall(toolName, toolArguments);
+    const loggedInput = loggedInputOfCall(toolName, toolArguments);
+    if (input === null || loggedInput === null) return { allowed: false, reason: POLICY_UNKNOWN_TOOL_REASON, ruleIdentifiers: [] };
     try {
       const authorizer = await this.liveAuthorizer();
       const facts = await this.dependencies.resolveFacts();
       const occurredAt = this.dependencies.now();
       const timestampSeconds = Math.max(Math.floor(occurredAt.getTime() / 1e3), this.lastTimestampSeconds);
       this.lastTimestampSeconds = timestampSeconds;
-      const decision = authorizer.isAuthorized(this.eventOf(toolName, input, timestampSeconds, facts));
+      const decision = authorizer.isAuthorized(this.eventOf(toolName, input, loggedInput, timestampSeconds, facts));
       await this.dependencies.store.append(this.dependencies.scope, {
         eventId: this.dependencies.newEventIdentifier(),
         actionName: toolName,
-        input,
+        input: loggedInput,
         occurredAtMilliseconds: Math.max(occurredAt.getTime(), timestampSeconds * 1e3)
       });
+      if (decision !== void 0 && decision.errors.length > 0) {
+        console.error(JSON.stringify({ event: "operator_policy_rule_error", turn_id: this.dependencies.turnId, tool: toolName, errors: decision.errors.length }));
+        recordOperatorPolicyUnavailableMetric();
+        return { allowed: false, reason: POLICY_UNAVAILABLE_REASON, ruleIdentifiers: [] };
+      }
       if (decision === void 0 || !decision.allowed) {
         const ruleIdentifiers = (decision?.determining_rules ?? []).flatMap((index) => this.ruleIdentifiers[index] ?? []);
         return { allowed: false, reason: ruleIdentifiers.length === 0 ? POLICY_UNAVAILABLE_REASON : blockedByRuleReason(ruleIdentifiers), ruleIdentifiers };
@@ -7643,7 +7749,7 @@ var OperatorPolicyDecider = class {
       for (const recorded of await this.dependencies.store.readSince(this.dependencies.scope, windowStart)) {
         const timestampSeconds = Math.max(Math.floor(recorded.occurredAtMilliseconds / 1e3), this.lastTimestampSeconds);
         this.lastTimestampSeconds = timestampSeconds;
-        authorizer.isAuthorized(this.eventOf(recorded.actionName, recorded.input, timestampSeconds, null));
+        authorizer.isAuthorized(this.eventOf(recorded.actionName, recorded.input, recorded.input, timestampSeconds, null));
       }
     } catch (error) {
       authorizer.free();
@@ -7651,7 +7757,7 @@ var OperatorPolicyDecider = class {
     }
     return authorizer;
   }
-  eventOf(toolName, input, timestampSeconds, facts) {
+  eventOf(toolName, input, loggedInput, timestampSeconds, facts) {
     const principal = { type: `${POLICY_NAMESPACE}::Agent`, id: this.dependencies.scope.botId };
     const resource = { type: `${POLICY_NAMESPACE}::Procedure`, id: this.dependencies.turnId };
     return {
@@ -7660,10 +7766,105 @@ var OperatorPolicyDecider = class {
       timestamp: timestampSeconds,
       principal,
       resource,
-      logged: { input: { ...input } },
+      logged: { input: { ...loggedInput } },
       context: { input: { ...input }, operator: operatorContextOf(facts ?? REPLAY_FACTS) },
       entities: [principal, resource]
     };
+  }
+};
+
+// conversation/src/policy/dogwood/policy-denial-store.ts
+import { PutItemCommand as PutItemCommand6, QueryCommand as QueryCommand8, UpdateItemCommand as UpdateItemCommand7 } from "@aws-sdk/client-dynamodb";
+var POLICY_DENIAL_LIMIT_PER_TURN = 20;
+var POLICY_DENIAL_RETENTION_SECONDS = 30 * 24 * 60 * 60;
+var partitionKeyOf2 = (tenantId) => `${tenantId}#policy-denials`;
+var memberPartitionKeyOf = (tenantId, actingUser) => `${tenantId}#policy-denials#user#${actingUser}`;
+var sortKeyOf2 = (denial) => `DN#${String(denial.occurredAtMilliseconds).padStart(15, "0")}#${denial.denialId}`;
+var DynamoPolicyDenialStore = class {
+  client;
+  tableName;
+  constructor(client, tableName) {
+    this.client = client;
+    this.tableName = tableName;
+  }
+  async record(tenantId, denial) {
+    if (!await this.takeTurnAllowance(tenantId, denial)) return;
+    const expiresAt = String(Math.floor(denial.occurredAtMilliseconds / 1e3) + POLICY_DENIAL_RETENTION_SECONDS);
+    const attributes = {
+      sk: { S: sortKeyOf2(denial) },
+      denial_id: { S: denial.denialId },
+      bot_id: { S: denial.botId },
+      channel_id: { S: denial.channelId },
+      turn_id: { S: denial.turnId },
+      acting_user: { S: denial.actingUser },
+      layer: { S: denial.layer },
+      tool_name: { S: denial.toolName },
+      rule_identifiers: { L: denial.ruleIdentifiers.map((identifier) => ({ S: identifier })) },
+      reason: { S: denial.reason },
+      occurred_at_milliseconds: { N: String(denial.occurredAtMilliseconds) },
+      expires_at: { N: expiresAt }
+    };
+    await this.client.send(new PutItemCommand6({ TableName: this.tableName, Item: { pk: { S: partitionKeyOf2(tenantId) }, ...attributes } }));
+    if (denial.actingUser !== "") {
+      await this.client.send(
+        new PutItemCommand6({ TableName: this.tableName, Item: { pk: { S: memberPartitionKeyOf(tenantId, denial.actingUser) }, ...attributes } })
+      );
+    }
+  }
+  async takeTurnAllowance(tenantId, denial) {
+    try {
+      await this.client.send(
+        new UpdateItemCommand7({
+          TableName: this.tableName,
+          Key: { pk: { S: `${tenantId}#policy-denial-counts` }, sk: { S: `TURN#${denial.turnId}` } },
+          UpdateExpression: "ADD denial_count :one SET expires_at = :expiresAt",
+          ConditionExpression: "attribute_not_exists(denial_count) OR denial_count < :limit",
+          ExpressionAttributeValues: {
+            ":one": { N: "1" },
+            ":limit": { N: String(POLICY_DENIAL_LIMIT_PER_TURN) },
+            ":expiresAt": { N: String(Math.floor(denial.occurredAtMilliseconds / 1e3) + POLICY_DENIAL_RETENTION_SECONDS) }
+          }
+        })
+      );
+      return true;
+    } catch (error) {
+      if (error instanceof Error && error.name === "ConditionalCheckFailedException") return false;
+      throw error;
+    }
+  }
+  async list(tenantId, options) {
+    const denials = [];
+    let exclusiveStartKey;
+    do {
+      const response = await this.client.send(
+        new QueryCommand8({
+          TableName: this.tableName,
+          KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
+          ExpressionAttributeValues: { ":pk": { S: options.actingUser === void 0 ? partitionKeyOf2(tenantId) : memberPartitionKeyOf(tenantId, options.actingUser) }, ":prefix": { S: "DN#" } },
+          Limit: options.limit,
+          ScanIndexForward: false,
+          ExclusiveStartKey: exclusiveStartKey
+        })
+      );
+      for (const item of response.Items ?? []) {
+        const actingUser = item["acting_user"]?.S ?? "";
+        denials.push({
+          denialId: item["denial_id"]?.S ?? "",
+          botId: item["bot_id"]?.S ?? "",
+          channelId: item["channel_id"]?.S ?? "",
+          turnId: item["turn_id"]?.S ?? "",
+          actingUser,
+          layer: item["layer"]?.S === "access" ? "access" : "operator",
+          toolName: item["tool_name"]?.S ?? "",
+          ruleIdentifiers: (item["rule_identifiers"]?.L ?? []).flatMap((entry) => entry.S === void 0 ? [] : [entry.S]),
+          reason: item["reason"]?.S ?? "",
+          occurredAtMilliseconds: Number(item["occurred_at_milliseconds"]?.N ?? "0")
+        });
+        if (denials.length >= options.limit) return denials;
+      }
+      exclusiveStartKey = response.LastEvaluatedKey;
+    } while (exclusiveStartKey !== void 0);
+    return denials;
   }
 };
 
@@ -7779,8 +7980,8 @@ async function requireChannelTenant(channelId, tenantId, deps) {
 import {
   ConditionalCheckFailedException as ConditionalCheckFailedException4,
   GetItemCommand as GetItemCommand7,
-  PutItemCommand as PutItemCommand6,
-  QueryCommand as QueryCommand8
+  PutItemCommand as PutItemCommand7,
+  QueryCommand as QueryCommand9
 } from "@aws-sdk/client-dynamodb";
 
 // conversation/src/store/codecs/approval.ts
@@ -8056,7 +8257,7 @@ var DynamoPolicyStore = class {
   async create(item, description) {
     try {
       await this.client.send(
-        new PutItemCommand6({
+        new PutItemCommand7({
           TableName: this.tableName,
           Item: item,
           ConditionExpression: "attribute_not_exists(pk)"
@@ -8072,7 +8273,7 @@ var DynamoPolicyStore = class {
   async replace(item, description) {
     try {
       await this.client.send(
-        new PutItemCommand6({
+        new PutItemCommand7({
           TableName: this.tableName,
           Item: item,
           ConditionExpression: "attribute_exists(pk)"
@@ -8086,7 +8287,7 @@ var DynamoPolicyStore = class {
     }
   }
   async put(item) {
-    await this.client.send(new PutItemCommand6({ TableName: this.tableName, Item: item }));
+    await this.client.send(new PutItemCommand7({ TableName: this.tableName, Item: item }));
   }
   async get(key) {
     const response = await this.client.send(
@@ -8103,7 +8304,7 @@ var DynamoPolicyStore = class {
     let exclusiveStartKey;
     do {
       const response = await this.client.send(
-        new QueryCommand8({
+        new QueryCommand9({
           TableName: this.tableName,
           KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
           ExpressionAttributeValues: { ":pk": { S: partitionKey }, ":prefix": { S: sortKeyPrefix } },
@@ -9044,23 +9245,23 @@ function createAgentEventListener(writer, coalescer, thinking, attemptId, delive
 // conversation/src/domain/message-erasure.ts
 import {
   DeleteItemCommand as DeleteItemCommand4,
-  PutItemCommand as PutItemCommand8,
-  QueryCommand as QueryCommand11,
-  UpdateItemCommand as UpdateItemCommand7
+  PutItemCommand as PutItemCommand9,
+  QueryCommand as QueryCommand12,
+  UpdateItemCommand as UpdateItemCommand8
 } from "@aws-sdk/client-dynamodb";
 
 // conversation/src/pi/session-drop.ts
 import {
   BatchWriteItemCommand,
-  QueryCommand as QueryCommand9
+  QueryCommand as QueryCommand10
 } from "@aws-sdk/client-dynamodb";
 import { DeleteObjectsCommand, ListObjectVersionsCommand } from "@aws-sdk/client-s3";
 
 // conversation/src/ledger/call-cost-copy.ts
 import { createHash as createHash3 } from "node:crypto";
 import {
-  PutItemCommand as PutItemCommand7,
-  QueryCommand as QueryCommand10
+  PutItemCommand as PutItemCommand8,
+  QueryCommand as QueryCommand11
 } from "@aws-sdk/client-dynamodb";
 import { BACKGROUND_CONTEXT as BACKGROUND_CONTEXT4 } from "@earendil-works/chord/context";
 import { createSession as createSession2, ROOT_CONVERSATION_ID as ROOT_CONVERSATION_ID3 } from "@earendil-works/pi-durable";
@@ -9435,7 +9636,7 @@ function callCostCopySortKey(record) {
 async function copyCallCostsOut(client, tableName, tenantId, records) {
   for (const record of records) {
     await client.send(
-      new PutItemCommand7({
+      new PutItemCommand8({
         TableName: tableName,
         Item: {
           pk: { S: turnPartition(tenantId, record.turnId) },
@@ -9454,7 +9655,7 @@ async function copyCallCostsOut(client, tableName, tenantId, records) {
 var PENDING_ERASURE_PARTITION = "ERASURE#pending";
 async function hasPendingErasure(store, tenantId, channelId) {
   const page2 = await store.client.send(
-    new QueryCommand11({
+    new QueryCommand12({
       TableName: store.tableName,
       KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
       ExpressionAttributeValues: { ":pk": { S: PENDING_ERASURE_PARTITION }, ":prefix": { S: `${tenantId}#${channelId}#` } },
@@ -10035,14 +10236,14 @@ import { AssistantEntry as AssistantEntry2, ROOT_CONVERSATION_ID as ROOT_CONVERS
 // conversation/src/migration/legacy-layout.ts
 import {
   GetItemCommand as GetItemCommand8,
-  QueryCommand as QueryCommand12,
+  QueryCommand as QueryCommand13,
   ScanCommand as ScanCommand3
 } from "@aws-sdk/client-dynamodb";
 
 // conversation/src/migration/migration-state.ts
 import {
   GetItemCommand as GetItemCommand9,
-  PutItemCommand as PutItemCommand9
+  PutItemCommand as PutItemCommand10
 } from "@aws-sdk/client-dynamodb";
 
 // conversation/src/migration/copy.ts
@@ -10784,6 +10985,8 @@ var TurnAttempt = class {
       turnId: this.job.turnId,
       now: () => this.deps.turns.clock.now(),
       newEventIdentifier: () => this.deps.turns.ids.next(),
+      denials: new DynamoPolicyDenialStore(this.deps.client, this.deps.messagingTableName),
+      newDenialIdentifier: () => this.deps.turns.ids.next(),
       resolveFacts: operatorFactsResolver(this.deps.messaging, {
         tenantId: this.job.tenantId,
         turnId: this.job.turnId,
@@ -12545,7 +12748,7 @@ function siteHostedChatResourcesFromEnvironment(environment) {
 }
 function siteHostedChatClients() {
   return {
-    dynamo: new DynamoDBClient4({}),
+    dynamo: new DynamoDBClient5({}),
     s3: new S3Client({}),
     sqs: new SQSClient({}),
     parameters: new SSMClient2({})

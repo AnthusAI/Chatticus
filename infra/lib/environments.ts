@@ -254,6 +254,18 @@ export function openAiServiceAccountIdParameterName(
   return `${thinTurnParameterPrefix(environment)}/openai-service-account-id`;
 }
 
+export function awsOutboundIssuerParameterName(
+  environment: ChatticusCloudEnvironment,
+): string {
+  return `${thinTurnParameterPrefix(environment)}/aws-outbound-issuer-url`;
+}
+
+export function openAiFederationSubjectsParameterName(
+  environment: ChatticusCloudEnvironment,
+): string {
+  return `${thinTurnParameterPrefix(environment)}/openai-federation-role-arns`;
+}
+
 export function invokeKeySecretArnParameterName(
   environment: ChatticusCloudEnvironment,
 ): string {
