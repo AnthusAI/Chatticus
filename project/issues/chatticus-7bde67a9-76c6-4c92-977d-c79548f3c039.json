@@ -1,0 +1,25 @@
+{
+  "id": "chatticus-7bde67a9-76c6-4c92-977d-c79548f3c039",
+  "title": "Refused calls count toward the operator policy caps and can lock a channel out",
+  "description": "Found by the independent review of PR 677. Dogwood records every decided call in its history, refused or allowed, and replay does the same, so 301 refused terminal calls by an outsider use the terminal cap of a bot in that channel for an hour and members are then refused too. The same holds for the send, purchase and browse caps. Fix idea: count only allowed calls, which needs the history to hold the verdict or the cap rules to read it. Review comment: https://github.com/AnthusAI/Chatticus/pull/677#issuecomment-8102332816",
+  "type": "bug",
+  "status": "open",
+  "priority": 2,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-8e189109-3771-4d4d-a100-1ce850641d27",
+  "labels": [],
+  "dependencies": [],
+  "comments": [],
+  "created_at": "2026-12-26T20:18:55.094264Z",
+  "updated_at": "2026-12-26T20:18:55.095578Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-sonnet-5-5",
+    "name": "Chatticus"
+  }
+}
