@@ -4,7 +4,7 @@ Some changes are too dangerous to reach production on their author's word alone:
 
 ## What the automated check does
 
-The `Independent review` workflow runs on every pull request into `develop` or `main`. If no changed file matches the list, it passes. Otherwise it passes only when a comment from the repository owner, a member or a collaborator has this exact first line, naming the full head commit:
+The `Independent review` workflow runs on every pull request into `develop` or `main`. If no changed file matches the list, it passes. Otherwise it passes only when a comment from the repository owner, a member, a collaborator or a contributor (the Actions token sees the owner's own account as a contributor because their organization membership is private) has this exact first line, naming the full head commit:
 
 ```
 Independent review: pass <full 40 character head commit>

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-const TRUSTED_AUTHOR_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+const TRUSTED_AUTHOR_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR"]);
 const VERDICT_PREFIX = "Independent review: pass ";
 
 export function parsePathPatterns(pathListText) {
