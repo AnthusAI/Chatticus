@@ -18,7 +18,6 @@ import { Sheet } from "./ui/sheet";
 import { ComputerPausedNotice } from "./ComputerPausedNotice";
 import { ChannelCostChip, MessageCostContext, type MessageCostContextValue } from "./workspace/CostMarkers";
 import { WorkspaceColumnResizeHandle, useResizableWorkspaceColumnWidth } from "./workspace/WorkspaceColumnResizeHandle";
-import { useWorkspaceViewportHeight } from "./useWorkspaceViewportHeight";
 import { PanelPluginTabs, PanelSizeSwitch, type PanelHostPlacement } from "./workspace/PanelPluginTabs";
 import { useVoiceControl, type VoiceControl } from "./useVoiceControl";
 import {
@@ -177,7 +176,6 @@ export function EnabledWorkspace({
   const [rosterOpen, setRosterOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
-  useWorkspaceViewportHeight();
   const [rosterWidthPixels, setRosterWidthPixels] = useResizableWorkspaceColumnWidth("roster");
   const [panelWidthPixels, setPanelWidthPixels] = useResizableWorkspaceColumnWidth("panel");
   const rosterColumnRef = useRef<HTMLDivElement>(null);
@@ -798,7 +796,7 @@ export function EnabledWorkspace({
   const activeOrganization = organizations.find((org) => org.tenant_id === activeOrg.tenantId);
 
   const rosterPane = (
-    <aside className="flex h-full min-h-0 flex-col bg-surface-raised p-3 sm:p-4" aria-label={ROSTER_SHEET_TITLE}>
+    <aside className="flex h-full min-h-0 flex-1 flex-col bg-surface-raised p-3 sm:p-4" aria-label={ROSTER_SHEET_TITLE}>
       <div className="flex items-center justify-between px-2 py-2">
         <div>
           <p className="text-base font-extrabold tracking-tight">chatticus<span className="text-clay">.</span></p>
@@ -841,13 +839,13 @@ export function EnabledWorkspace({
       </label>
       <div className="min-h-0 flex-1 overflow-y-auto">
         {rosterViewState ? <p className="px-3 py-8 text-sm text-surface-foreground/55">{rosterViewText(rosterViewState)}</p> : null}
-        <ul className="grid gap-1">
+        <ul className="grid grid-cols-[minmax(0,1fr)] gap-1">
           {visibleRoster.map((item) => {
             const latest = item.channel ? latestMessage(messagesByChannel[item.channel.channel_id] ?? []) : null;
             const selected = item.id === selectedItemId;
             return (
               <li key={item.id}>
-                <button type="button" className={`flex w-full items-center gap-3 rounded-2xl px-3 py-3 text-left transition-colors ${FOCUS_RING_CLASS} ${selected ? "bg-surface-high" : "hover:bg-surface/70"}`} onClick={() => void selectItem(item)}>
+                <button type="button" className={`flex w-full min-w-0 items-center gap-3 rounded-2xl px-3 py-3 text-left transition-colors ${FOCUS_RING_CLASS} ${selected ? "bg-surface-high" : "hover:bg-surface/70"}`} onClick={() => void selectItem(item)}>
                   {item.kind === "bot" ? <BotAvatarView botName={item.bot.name} state={selected ? activeAvatarState : "neutral"} size={42} /> : <AvatarStack bots={item.bots} size={38} />}
                   <span className="min-w-0 flex-1">
                     <span className="flex items-baseline justify-between gap-2">
@@ -907,7 +905,7 @@ export function EnabledWorkspace({
   );
 
   const renderPanelHost = (placement: PanelHostPlacement) => (
-    <aside className="flex h-full min-h-0 flex-col bg-surface-raised p-3" aria-label={INSPECTOR_SHEET_TITLE}>
+    <aside className="flex h-full min-h-0 flex-1 flex-col bg-surface-raised p-3" aria-label={INSPECTOR_SHEET_TITLE}>
       <div className="flex items-center gap-2 pb-3">
         <h2 className="sr-only">{panelTitleByPluginId[inspectorTab] ?? panelPlugins.find((plugin) => plugin.id === inspectorTab)?.name}</h2>
         <PanelPluginTabs
@@ -948,7 +946,7 @@ export function EnabledWorkspace({
       className={`${workspaceShellLayoutClassName({ collapsed: inspectorCollapsed, size: panelSize, rosterResized: rosterWidthPixels !== null, panelResized: panelWidthPixels !== null })} min-h-0 bg-surface text-surface-foreground`}
       style={workspaceColumnWidthStyle({ rosterWidthPixels, panelWidthPixels })}
     >
-      <div ref={rosterColumnRef} className="workspace-roster hidden min-h-0 md:block">
+      <div ref={rosterColumnRef} className="workspace-roster hidden min-h-0 md:flex md:flex-col">
         {rosterPane}
         <WorkspaceColumnResizeHandle
           column="roster"
@@ -1050,7 +1048,7 @@ export function EnabledWorkspace({
         )}
       </section>
       {!inspectorCollapsed ? (
-        <div ref={panelColumnRef} className="workspace-panel hidden min-h-0 xl:block">
+        <div ref={panelColumnRef} className="workspace-panel hidden min-h-0 xl:flex xl:flex-col">
           <WorkspaceColumnResizeHandle
             column="panel"
             label="Resize panel"

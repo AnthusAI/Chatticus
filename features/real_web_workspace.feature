@@ -89,18 +89,10 @@ Feature: Real Chatticus workspace
     And every icon-only control has an accessible name
     And keyboard focus remains visible
 
-  Scenario Outline: The workspace recovers its full height after browser lifecycle changes
+  Scenario: The workspace fills the window whenever the window is resized
     Given the real workspace is mounted in a browser
-    When the available workspace height recovers after "<event>"
+    When the available workspace height recovers after "resize"
     Then the workspace fills the recovered viewport without document overflow
-
-    Examples:
-      | event             |
-      | resize            |
-      | orientationchange |
-      | pageshow          |
-      | focusout          |
-      | visualViewport    |
 
   Scenario Outline: Members resize and reset either workspace column
     Given the real workspace is mounted in a browser

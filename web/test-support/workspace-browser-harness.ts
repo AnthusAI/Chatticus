@@ -28,7 +28,7 @@ customElements.define("acceptance-note-panel", AcceptanceNotePanel);
 
 const BROWSER_CONDITION_TIMEOUT_MS = 20_000;
 
-/** Exercise the real workspace in Chrome; lifecycle events model Safari recovery, not a physical iPad keyboard. */
+/** Exercise the real workspace in Chrome; the window is resized to model Safari recovery, not a physical iPad keyboard. */
 async function main(): Promise<void> {
   const input = JSON.parse(process.argv[2] ?? "{}");
   const webDirectory = fileURLToPath(new URL("..", import.meta.url));
@@ -127,7 +127,7 @@ async function main(): Promise<void> {
     await command("Page.reload");
     for (let attempt = 0; pageLoadCount === previousLoadCount && attempt < 100; attempt++) await delay(30);
     assert.ok(pageLoadCount > previousLoadCount, "Reload did not finish");
-    await until(`document.querySelector('.workspace-shell') && document.querySelector('[aria-label="Resize sidebar"]') && document.documentElement.style.getPropertyValue('--workspace-viewport-height') !== ''`, "The reloaded workspace did not finish mounting");
+    await until(`document.querySelector('.workspace-shell') !== null && document.querySelector('[aria-label="Resize sidebar"]') !== null`, "The reloaded workspace did not finish mounting");
     await settleFrames();
   }
   async function point(column: string): Promise<{ x: number; y: number }> {
@@ -187,16 +187,7 @@ async function main(): Promise<void> {
     if (input.action === "viewport") {
       await viewport(1366, 480);
       await until(`document.querySelector('.workspace-shell').getBoundingClientRect().height === 480`);
-      if (input.event === "resize") {
-        await viewport(1366, 900);
-      } else {
-        await evaluate(`Object.defineProperty(window, 'innerHeight', {configurable: true, value: 620});
-          ${input.event === "visualViewport" ? "window.visualViewport" : "window"}.dispatchEvent(new Event('${input.event === "visualViewport" ? "resize" : input.event}'))`);
-        await until(`document.querySelector('.workspace-shell').getBoundingClientRect().height === 620`);
-        await evaluate(`Object.defineProperty(window, 'innerHeight', {configurable: true, value: 900}); void 0`);
-        await until(`document.querySelector('.workspace-shell').getBoundingClientRect().height === 900`);
-        await viewport(1366, 900);
-      }
+      await viewport(1366, 900);
       await until(`document.querySelector('.workspace-shell').getBoundingClientRect().height === window.innerHeight`);
       output = await evaluate(`({height: document.querySelector('.workspace-shell').getBoundingClientRect().height, viewportHeight: window.innerHeight, documentHeight: document.documentElement.scrollHeight})`);
     } else if (input.action === "columns") {
