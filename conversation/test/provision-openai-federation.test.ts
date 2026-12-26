@@ -83,12 +83,33 @@ describe("provisionOpenAiFederation", () => {
 		expect(again.flatMap((result) => result.actions)).toEqual([]);
 	});
 
-	it("deletes an API key left behind by an earlier run that stopped early", async () => {
+	it("never deletes the key of a service account that already existed unless told to", async () => {
 		const fake = fakeOpenAi();
-		await provisionOpenAiFederation(fake.client, "proj_1", ENVIRONMENTS);
-		fake.apiKeys.push({ id: "key_left", owner: { service_account: { id: fake.serviceAccounts[0]!.id } } });
-		await provisionOpenAiFederation(fake.client, "proj_1", ENVIRONMENTS);
+		fake.serviceAccounts.push({ id: "svc_dashboard", name: "chatticus-development" });
+		fake.apiKeys.push({ id: "key_live", owner: { service_account: { id: "svc_dashboard" } } });
+		await expect(provisionOpenAiFederation(fake.client, "proj_1", ENVIRONMENTS)).rejects.toThrow("key_live");
+		expect(fake.apiKeys).toHaveLength(1);
+		expect(fake.deletedApiKeys).toEqual([]);
+	});
+
+	it("deletes the key of an existing service account when explicitly asked", async () => {
+		const fake = fakeOpenAi();
+		fake.serviceAccounts.push({ id: "svc_dashboard", name: "chatticus-development" });
+		fake.apiKeys.push({ id: "key_live", owner: { service_account: { id: "svc_dashboard" } } });
+		await provisionOpenAiFederation(fake.client, "proj_1", ENVIRONMENTS, { deleteKeysOfExistingServiceAccounts: true });
 		expect(fake.apiKeys).toEqual([]);
+	});
+
+	it("says what it would delete in a dry run and deletes nothing", async () => {
+		const fake = fakeOpenAi();
+		fake.serviceAccounts.push({ id: "svc_dashboard", name: "chatticus-development" });
+		fake.apiKeys.push({ id: "key_live", owner: { service_account: { id: "svc_dashboard" } } });
+		const results = await provisionOpenAiFederation(createDryRunClient(fake.client), "proj_1", ENVIRONMENTS, {
+			dryRun: true,
+			deleteKeysOfExistingServiceAccounts: true,
+		});
+		expect(results[0]!.actions).toContain("would delete an API key of service account svc_dashboard");
+		expect(fake.apiKeys).toHaveLength(1);
 	});
 
 	it("replaces a rule that maps to the wrong service account", async () => {

@@ -5,7 +5,7 @@
  * store the resulting ids in SSM so the functions switch from the stored key to federation. Repeatable: it creates only
  * what is missing.
  *
- * Usage: `npx tsx bin/provision-openai-federation.ts --project-id proj_... --admin-key-file PATH [--environments development[,staging,production]] [--check]`
+ * Usage: `npx tsx bin/provision-openai-federation.ts --project-id proj_... --admin-key-file PATH [--environments development[,staging,production]] [--check] [--delete-existing-service-account-keys]`
  *
  * The OpenAI admin key is read from the file and nowhere else (not an argument, not a stored secret), is used for the
  * calls to OpenAI only, and is never printed. Delete the file afterwards and revoke the key in the OpenAI dashboard.
@@ -60,7 +60,10 @@ async function main(): Promise<void> {
 		});
 	}
 	const client = createOpenAiAdminClient(adminKey);
-	const results = await provisionOpenAiFederation(checkOnly ? createDryRunClient(client) : client, projectId, environments);
+	const results = await provisionOpenAiFederation(checkOnly ? createDryRunClient(client) : client, projectId, environments, {
+		dryRun: checkOnly,
+		deleteKeysOfExistingServiceAccounts: process.argv.includes("--delete-existing-service-account-keys"),
+	});
 	for (const result of results) {
 		console.log(`${result.environmentName}: provider ${result.identityProviderId}, service account ${result.serviceAccountId}`);
 		for (const action of result.actions) console.log(`  ${action}`);

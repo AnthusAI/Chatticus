@@ -65,6 +65,10 @@ async function listAll(client: OpenAiAdminClient, path: string): Promise<readonl
 	}
 }
 
+function describeAsPlanned(action: string): string {
+	return action.replace(/^created /, "would create ").replace(/^deleted /, "would delete ").replace(/^replaced /, "would replace ");
+}
+
 function roleNameOf(roleArn: string): string {
 	return roleArn.slice(roleArn.lastIndexOf("/") + 1);
 }
@@ -84,10 +88,22 @@ async function ensureIdentityProvider(client: OpenAiAdminClient, issuerUrl: stri
 	return created.id;
 }
 
-async function ensureServiceAccount(client: OpenAiAdminClient, projectId: string, name: string, actions: string[]): Promise<string> {
+export type ProvisionOptions = {
+	readonly dryRun?: boolean;
+	readonly deleteKeysOfExistingServiceAccounts?: boolean;
+};
+
+async function ensureServiceAccount(
+	client: OpenAiAdminClient,
+	projectId: string,
+	name: string,
+	actions: string[],
+	deleteKeysOfExistingServiceAccounts: boolean,
+): Promise<string> {
 	const accounts = await listAll(client, `/organization/projects/${projectId}/service_accounts`);
 	const existing = accounts.find((account) => account.name === name);
 	let serviceAccountId: string;
+	const createdHere = existing === undefined;
 	if (existing !== undefined) {
 		serviceAccountId = String(existing.id);
 	} else {
@@ -99,6 +115,11 @@ async function ensureServiceAccount(client: OpenAiAdminClient, projectId: string
 	for (const apiKey of apiKeys) {
 		const owner = apiKey.owner as { service_account?: { id?: string } } | undefined;
 		if (owner?.service_account?.id !== serviceAccountId) continue;
+		if (!createdHere && !deleteKeysOfExistingServiceAccounts) {
+			throw new Error(
+				`The service account ${name} already exists and owns the API key ${String(apiKey.id)}. Nothing was deleted. If this key is not in use, run again with --delete-existing-service-account-keys.`,
+			);
+		}
 		await client.delete(`/organization/projects/${projectId}/api_keys/${String(apiKey.id)}`);
 		actions.push(`deleted an API key of service account ${serviceAccountId}`);
 	}
@@ -143,6 +164,7 @@ export async function provisionOpenAiFederation(
 	client: OpenAiAdminClient,
 	projectId: string,
 	environments: readonly EnvironmentFederationInput[],
+	options: ProvisionOptions = {},
 ): Promise<readonly EnvironmentFederationResult[]> {
 	const results: EnvironmentFederationResult[] = [];
 	const providerIdsByIssuer = new Map<string, string>();
@@ -153,9 +175,10 @@ export async function provisionOpenAiFederation(
 			identityProviderId = await ensureIdentityProvider(client, environment.issuerUrl, actions);
 			providerIdsByIssuer.set(environment.issuerUrl, identityProviderId);
 		}
-		const serviceAccountId = await ensureServiceAccount(client, projectId, `chatticus-${environment.environmentName}`, actions);
+		const serviceAccountId = await ensureServiceAccount(client, projectId, `chatticus-${environment.environmentName}`, actions, options.deleteKeysOfExistingServiceAccounts === true);
 		await ensureFederationRules(client, identityProviderId, projectId, serviceAccountId, environment.environmentName, environment.roleArns, actions);
-		results.push({ environmentName: environment.environmentName, identityProviderId, serviceAccountId, actions });
+		const described = options.dryRun === true ? actions.map(describeAsPlanned) : actions;
+		results.push({ environmentName: environment.environmentName, identityProviderId, serviceAccountId, actions: described });
 	}
 	return results;
 }

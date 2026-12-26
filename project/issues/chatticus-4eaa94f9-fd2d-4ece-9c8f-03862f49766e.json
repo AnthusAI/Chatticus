@@ -1,0 +1,28 @@
+{
+  "id": "chatticus-4eaa94f9-fd2d-4ece-9c8f-03862f49766e",
+  "title": "Federation rules for OpenAI use only model permissions",
+  "description": "As the operator, I want the OpenAI service accounts that Chatticus functions assume through federation to hold only the permissions a turn needs, so a compromised function role cannot do more at OpenAI than call models.\n\nStream 5 (model keys). Follow-up from the independent review of the federation provisioning pull request.\n\n## Why\n`conversation/src/federation/provision-openai-federation.ts` creates federation rules with OpenAI's default permissions (`service_account_default`). OpenAI's reference offers a `restricted` mode with a `scopes` list, but the scope names are not documented where I could read them, so the first version does not guess. Today the limit is that each service account lives in the one Chatticus project.\n\n## Plan\n1. Read the scope list from OpenAI's reference or the dashboard and choose the smallest set the Responses calls and model listing need.\n2. Create rules with `permissions: { type: \"restricted\", scopes }` and replace existing rules whose permissions differ.\n3. Add a unit test for the restricted rule and a note in `docs/MODEL_KEY_ROTATION.md`.\n\n## Definition of Done\n- A turn answers in each environment with the restricted rules.\n- The provisioning script reports and repairs a rule whose permissions differ.",
+  "type": "story",
+  "status": "open",
+  "priority": 2,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-8e189109-3771-4d4d-a100-1ce850641d27",
+  "labels": [
+    "stream-5",
+    "red-team-2026-12"
+  ],
+  "dependencies": [],
+  "comments": [],
+  "created_at": "2026-12-26T22:04:45.939493Z",
+  "updated_at": "2026-12-26T22:04:45.939493Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-sonnet-5-5",
+    "name": "Claude"
+  }
+}
