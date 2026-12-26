@@ -20,6 +20,8 @@ export const DOGWOOD_TOOL_INPUT_FIELDS: Readonly<Record<string, readonly { reado
 		{ name: "url", required: false },
 	],
 	send: [{ name: "recipient", required: true }],
+	task: [{ name: "action", required: true }],
+	board: [{ name: "action", required: true }],
 	purchase: [
 		{ name: "item", required: true },
 		{ name: "origin", required: false },

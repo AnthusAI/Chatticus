@@ -195,3 +195,23 @@ Then("the {int}st terminal command is denied by the rule {string}", function (th
 	assert.ok(verdict && !verdict.allowed, `Terminal command ${position} was not denied.`);
 	assert.deepEqual(verdict.ruleIdentifiers, [ruleIdentifier]);
 });
+
+When("the bot uses the {string} tool with the action {string}", async function (this: ChatticusWorld, toolName: string, action: string) {
+	const scenario = scenarioOf(this);
+	scenario.clock.advanceSeconds(1);
+	scenario.verdicts.push(await scenario.decider.decide(toolName, { action }));
+});
+
+When("the bot uses the {string} tool {int} times within the hour", async function (this: ChatticusWorld, toolName: string, count: number) {
+	const scenario = scenarioOf(this);
+	for (let call = 0; call < count; call += 1) {
+		scenario.clock.advanceSeconds(1);
+		scenario.verdicts.push(await scenario.decider.decide(toolName, { action: "get" }));
+	}
+});
+
+Then("the {int}st data tool call is denied by the rule {string}", function (this: ChatticusWorld, position: number, ruleIdentifier: string) {
+	const verdict = scenarioOf(this).verdicts[position - 1];
+	assert.ok(verdict && !verdict.allowed, `Call ${position} was not denied.`);
+	assert.deepEqual(verdict.ruleIdentifiers, [ruleIdentifier]);
+});

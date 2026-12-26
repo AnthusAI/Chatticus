@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { approvalRequiredReason, evaluateModelToolRequest, requestedCapabilityForModelTool } from "../src/pi/gate.ts";
+import { approvalRequiredReason, decideModelToolCall, evaluateModelToolRequest, requestedCapabilityForModelTool } from "../src/pi/gate.ts";
 import { MemberStanding } from "../src/policy/authorization-ceiling.ts";
 import { householdConversationGrant, parseGrantTable } from "../src/policy/capability-policy.ts";
 import { decodeGrant, encodeGrant, encodeGrantText } from "../src/store/codecs/grant.ts";
@@ -80,5 +80,29 @@ describe("turn grant item", () => {
 		expect(item.pk).toEqual({ S: "anthus#turn#turn-1" });
 		expect(item.sk).toEqual({ S: "grant" });
 		expect(encodeGrantText(decodeGrant(item))).toBe(encodeGrantText(householdConversationGrant()));
+	});
+});
+
+describe("decideModelToolCall", () => {
+	const askedAbout: string[] = [];
+	const operatorPolicy = {
+		decide: async (toolName: string) => {
+			askedAbout.push(toolName);
+			return toolName === "task" ? ({ allowed: false, reason: "operator said no", ruleIdentifiers: ["r"] } as const) : ({ allowed: true } as const);
+		},
+	};
+	const withoutAnyGrant = { ...gateFor(), readGrant: async () => null };
+
+	it("asks the operator policy about a tool that needs no grant, and honours its refusal", async () => {
+		askedAbout.length = 0;
+		expect(await decideModelToolCall(withoutAnyGrant, operatorPolicy, "task", { action: "get" })).toMatchObject({ allowed: false, reason: "operator said no" });
+		expect(askedAbout).toEqual(["task"]);
+	});
+
+	it("does not ask the operator policy when the turn's authority already refuses the call", async () => {
+		askedAbout.length = 0;
+		const verdict = await decideModelToolCall(withoutAnyGrant, operatorPolicy, "run_terminal", { command: "ls" });
+		expect(verdict.allowed).toBe(false);
+		expect(askedAbout).toEqual([]);
 	});
 });
