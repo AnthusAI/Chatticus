@@ -1,0 +1,28 @@
+{
+  "id": "chatticus-06878a31-f294-43a1-b7d7-da1f4fe31e6a",
+  "title": "Make the independent review gate unweakenable by the pull request it checks",
+  "description": "Stream 3 follow-up. The gate ran in `pull_request_target` form first and every run ended in `startup_failure` with no jobs (39 runs, 14 Dec to 26 Dec); GitHub's reason is not visible from cloud threads. It now runs on `pull_request`, so a pull request that rewrites `.github/workflows/independent-review.yml` runs its own copy and controls its own check. The script and path list are still read from the base commit.\n\nProposed fix: find the startup reason (the owner can read it on the run page in the Actions tab) and restore `pull_request_target`, or run the gate from a trigger that uses the default branch's copy, such as `workflow_run` after CI.\n\n```gherkin\nScenario: A pull request cannot switch off its own gate\n  Given a pull request that deletes the gate job from independent-review.yml\n  Then the independent review check still runs from the base branch's copy and fails without a review\n```",
+  "type": "task",
+  "status": "open",
+  "priority": 2,
+  "assignee": null,
+  "creator": null,
+  "parent": "chatticus-8e189109-3771-4d4d-a100-1ce850641d27",
+  "labels": [
+    "stream-3",
+    "red-team-2026-12"
+  ],
+  "dependencies": [],
+  "comments": [],
+  "created_at": "2026-12-26T22:57:39.000000Z",
+  "updated_at": "2026-12-26T22:57:39.000000Z",
+  "closed_at": null,
+  "right_now_summary": null,
+  "right_now_updated_at": null,
+  "custom": {},
+  "agent": {
+    "platform": "claude-code",
+    "model": "claude-sonnet-5-5",
+    "name": "Claude"
+  }
+}
