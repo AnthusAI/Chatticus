@@ -42,6 +42,7 @@ import {
 } from "../lib/api";
 import { avatarActivityFromTurn, botAvatarStateFromActivity } from "../lib/avatar-state";
 import { costsApiFor } from "../lib/costs-api";
+import { plainTextPreview } from "../lib/message-preview";
 import { CostsController } from "../lib/costs-controller";
 import { replyLatenciesBySeq } from "../lib/costs";
 import { downloadTextFile } from "../lib/download-text-file";
@@ -852,7 +853,7 @@ export function EnabledWorkspace({
                       <strong className="truncate text-sm font-bold">{item.label}</strong>
                       <span className="shrink-0 font-mono text-[0.6rem] text-surface-foreground/45">{formatTime(latest?.created_at)}</span>
                     </span>
-                    <span className="mt-0.5 block truncate text-xs text-surface-foreground/55">{latest?.body ?? (item.kind === "channel" ? `${item.bots.length} bots` : "Start a conversation")}</span>
+                    <span className="mt-0.5 block truncate text-xs text-surface-foreground/55">{latest ? plainTextPreview(latest.body) : (item.kind === "channel" ? `${item.bots.length} bots` : "Start a conversation")}</span>
                   </span>
                 </button>
               </li>
