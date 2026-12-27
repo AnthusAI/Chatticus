@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { plainTextPreview } from "./message-preview.ts";
+import { plainTextPreview } from "./message-preview";
 
 describe("plainTextPreview", () => {
   it("shows a code block as its code", () => {
