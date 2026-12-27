@@ -14,4 +14,11 @@ describe("plainTextPreview", () => {
   it("collapses line breaks into one line", () => {
     assert.equal(plainTextPreview("one\n\ntwo   three"), "one two three");
   });
+
+  it("finishes quickly on a very long message with many unclosed brackets", () => {
+    const startedAt = performance.now();
+    const preview = plainTextPreview("[".repeat(500_000));
+    assert.ok(performance.now() - startedAt < 100);
+    assert.ok(preview.length <= 400);
+  });
 });
