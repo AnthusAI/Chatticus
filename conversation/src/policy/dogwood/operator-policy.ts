@@ -39,6 +39,30 @@ when temporal {
     )) > 300
 };
 
+@id("outsiders_cannot_use_task_tool")
+forbid(principal, action == Tactus::Action::"tool.task", resource)
+when { context.operator.role != "owner" && context.operator.role != "member" && context.operator.role != "bot" };
+
+@id("outsiders_cannot_use_board_tool")
+forbid(principal, action == Tactus::Action::"tool.board", resource)
+when { context.operator.role != "owner" && context.operator.role != "member" && context.operator.role != "bot" };
+
+@id("cap_task_calls_per_hour")
+forbid(principal, action == Tactus::Action::"tool.task", resource)
+when temporal {
+    (count for (t: Timepoint). where (
+        formerly within 1h (Tactus::Action::"tool.task"::request{ input.action: * } && tp(t))
+    )) > 200
+};
+
+@id("cap_board_calls_per_hour")
+forbid(principal, action == Tactus::Action::"tool.board", resource)
+when temporal {
+    (count for (t: Timepoint). where (
+        formerly within 1h (Tactus::Action::"tool.board"::request{ input.action: * } && tp(t))
+    )) > 200
+};
+
 @id("cap_browses_per_hour")
 forbid(principal, action == Tactus::Action::"tool.browse", resource)
 when temporal {

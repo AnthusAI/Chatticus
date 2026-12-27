@@ -6,11 +6,24 @@ export type ToolCardKind = "command" | "write" | "edit" | "generic" | "more";
 
 export type PolicyBlock = { ruleIdentifiers: string[] };
 
-const POLICY_BLOCK_PATTERN = /Blocked by organization policy(?: rule ((?:"[^"]+"(?:, )?)+)\.|:)/;
+export type ApprovalBlock = { toolName: string; ruleIdentifier: string };
 
-/** Recognise a tool result the operator policy blocked, and the rules that decided it. */
-export function parsePolicyBlock(output: string | null): PolicyBlock | null {
-  if (output === null) return null;
+const BLOCKED_RESULT_PREFIX = "Tool call blocked: ";
+
+const APPROVAL_BLOCK_PATTERN = /^Tool call blocked: Approval needed: "([^"]+)" is a consequential action.*?\(rule "([^"]+)"\)/;
+
+/** Recognise a failed tool result the gate stopped for a person's approval, and the tool and rule that asked. A result that ran, or only quotes the sentence, is not a block. */
+export function parseApprovalBlock(output: string | null, status: ToolCardStatus): ApprovalBlock | null {
+  if (output === null || status !== "failed" || !output.startsWith(BLOCKED_RESULT_PREFIX)) return null;
+  const match = APPROVAL_BLOCK_PATTERN.exec(output);
+  return match === null ? null : { toolName: match[1] as string, ruleIdentifier: match[2] as string };
+}
+
+const POLICY_BLOCK_PATTERN = /^Tool call blocked: Blocked by organization policy(?: rule ((?:"[^"]+"(?:, )?)+)\.|:)/;
+
+/** Recognise a failed tool result the operator policy blocked, and the rules that decided it. */
+export function parsePolicyBlock(output: string | null, status: ToolCardStatus): PolicyBlock | null {
+  if (output === null || status !== "failed") return null;
   const match = POLICY_BLOCK_PATTERN.exec(output);
   if (match === null) return null;
   const ruleIdentifiers = [...(match[1] ?? "").matchAll(/"([^"]+)"/g)].map((entry) => entry[1] as string);
@@ -31,6 +44,7 @@ export type ToolCardModel = {
   outputTruncated: boolean;
   openByDefault: boolean;
   policyBlock: PolicyBlock | null;
+  approvalBlock: ApprovalBlock | null;
 };
 
 export type ActivityPhase =
@@ -91,7 +105,7 @@ function toolNameOf(event: TurnEvent): string {
   return nonEmpty(event.tool) ?? "";
 }
 
-type MutableCard = Omit<ToolCardModel, "openByDefault" | "label" | "kind" | "policyBlock"> & { resultSeen: boolean };
+type MutableCard = Omit<ToolCardModel, "openByDefault" | "label" | "kind" | "policyBlock" | "approvalBlock"> & { resultSeen: boolean };
 
 function newCard(callId: string, tool: string): MutableCard {
   return {
@@ -127,7 +141,8 @@ function finishCard(card: MutableCard): ToolCardModel {
     output: card.output,
     outputTruncated: card.outputTruncated,
     openByDefault: card.status === "failed",
-    policyBlock: parsePolicyBlock(card.output),
+    policyBlock: parsePolicyBlock(card.output, card.status),
+    approvalBlock: parseApprovalBlock(card.output, card.status),
   };
 }
 

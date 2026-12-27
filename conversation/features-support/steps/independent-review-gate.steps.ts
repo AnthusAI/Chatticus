@@ -13,7 +13,7 @@ const RISKY_PATH_LIST_URL = new URL("../../../.github/independent-review-paths.t
 
 interface PullRequestUnderReview {
 	changedFiles: string[];
-	comments: { body: string; authorAssociation: string }[];
+	comments: { body: string; authorLogin: string }[];
 }
 
 const pullRequests = new WeakMap<ChatticusWorld, PullRequestUnderReview>();
@@ -31,6 +31,7 @@ function gateResultOf(world: ChatticusWorld) {
 		headCommit: HEAD_COMMIT,
 		comments: pullRequest.comments,
 		pathPatterns: parsePathPatterns(readFileSync(RISKY_PATH_LIST_URL, "utf8")),
+		trustedLogins: ["reviewer"],
 	});
 }
 
@@ -47,15 +48,15 @@ Given("no review comment names its head commit", function (this: ChatticusWorld)
 });
 
 Given("a comment {string} names its head commit", function (this: ChatticusWorld, verdict: string) {
-	pullRequestOf(this).comments.push({ body: `${verdict} ${HEAD_COMMIT}\nChecked the diff.`, authorAssociation: "OWNER" });
+	pullRequestOf(this).comments.push({ body: `${verdict} ${HEAD_COMMIT}\nChecked the diff.`, authorLogin: "reviewer" });
 });
 
 Given("a comment {string} names an earlier commit", function (this: ChatticusWorld, verdict: string) {
-	pullRequestOf(this).comments.push({ body: `${verdict} ${EARLIER_COMMIT}`, authorAssociation: "OWNER" });
+	pullRequestOf(this).comments.push({ body: `${verdict} ${EARLIER_COMMIT}`, authorLogin: "reviewer" });
 });
 
 Given("a comment {string} from a stranger names its head commit", function (this: ChatticusWorld, verdict: string) {
-	pullRequestOf(this).comments.push({ body: `${verdict} ${HEAD_COMMIT}`, authorAssociation: "NONE" });
+	pullRequestOf(this).comments.push({ body: `${verdict} ${HEAD_COMMIT}`, authorLogin: "stranger" });
 });
 
 Then("the independent review gate passes", function (this: ChatticusWorld) {

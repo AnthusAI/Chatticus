@@ -49,8 +49,12 @@ export interface OperatorPolicyLayer {
 /** The gate's answer for one call. */
 export type ToolGateVerdict = { readonly allowed: true } | { readonly allowed: false; readonly reason: string };
 
-/** The reason the gate gives when a consequential call needs a human's approval of its exact arguments. */
-export const APPROVAL_REQUIRED_REASON = "immutable approval required";
+/** The rule that asks for a person's approval of a consequential call; the chat shows it on the approval card. */
+export const APPROVAL_RULE_IDENTIFIER = "consequential_actions_need_approval";
+
+/** The reason the gate gives when a consequential call needs a human's approval of its exact arguments. It names the tool and the rule that asked. */
+export const approvalRequiredReason = (toolName: string): string =>
+	`Approval needed: "${toolName}" is a consequential action, and consequential actions need a person to approve the exact call (rule "${APPROVAL_RULE_IDENTIFIER}"). Approval is not available in this turn, so the call was not made.`;
 
 /**
  * Map one model tool call to the capability it asks for.
@@ -111,7 +115,7 @@ export async function evaluateModelToolRequest(
 		);
 	} catch (error) {
 		if (error instanceof CapabilitySinkApprovalRequired) {
-			return { allowed: false, reason: APPROVAL_REQUIRED_REASON };
+			return { allowed: false, reason: approvalRequiredReason(toolName) };
 		}
 		if (error instanceof CapabilitySinkDenied || error instanceof MemberStandingRequiredError) {
 			return { allowed: false, reason: error.message };
@@ -123,10 +127,27 @@ export async function evaluateModelToolRequest(
 
 /**
  * Tools that are not capability tools: they touch only the organization's own durable records, never the computer, the
- * network or a recipient, so they need no grant. The Python worker dispatched the task tool before the gated tools. The
+ * network or a recipient, so they need no grant. They still go through the operator policy, which decides who may use them and how often. The Python worker dispatched the task tool before the gated tools. The
  * board tool is the bot's own work board in the board service and is ungated the same way.
  */
 export const UNGATED_TOOL_NAMES: ReadonlySet<string> = new Set([TASK_TOOL_NAME, BOARD_TOOL_NAME]);
+
+/**
+ * Decide one model tool call the way the gate does: the turn's authority first for the tools that need a grant, then the
+ * operator policy for every tool, including the ones that need no grant.
+ */
+export async function decideModelToolCall(
+	deps: ToolGateDependencies,
+	operatorPolicy: OperatorPolicyLayer,
+	toolName: string,
+	toolArguments: Readonly<Record<string, string>>,
+): Promise<ToolGateVerdict> {
+	if (!UNGATED_TOOL_NAMES.has(toolName)) {
+		const authorityVerdict = await evaluateModelToolRequest(deps, toolName, toolArguments);
+		if (!authorityVerdict.allowed) return authorityVerdict;
+	}
+	return operatorPolicy.decide(toolName, toolArguments);
+}
 
 /**
  * The gate as an extension: a `beforeTool` hook on pi-durable's tool task. The hook sees the call after Pi has validated
@@ -143,12 +164,8 @@ export function toolGateExtension(deps: ToolGateDependencies, operatorPolicy: Op
 		hooks: [
 			hook(ToolTask, {
 				beforeTool: async (call) => {
-					if (UNGATED_TOOL_NAMES.has(call.name)) return undefined;
-					const toolArguments = stringArguments(call.arguments);
-					const authorityVerdict = await evaluateModelToolRequest(deps, call.name, toolArguments);
-					if (!authorityVerdict.allowed) return { block: authorityVerdict.reason };
-					const operatorVerdict = await operatorPolicy.decide(call.name, toolArguments);
-					return operatorVerdict.allowed ? undefined : { block: operatorVerdict.reason };
+					const verdict = await decideModelToolCall(deps, operatorPolicy, call.name, stringArguments(call.arguments));
+					return verdict.allowed ? undefined : { block: verdict.reason };
 				},
 			}),
 		],

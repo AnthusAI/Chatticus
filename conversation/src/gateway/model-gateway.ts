@@ -74,7 +74,7 @@ export type ModelGatewayDependencies = {
 	/** Where the operator policy writes each refusal for the owner's policy panel. */
 	readonly policyDenials: PolicyDenialRecorder;
 	/** Where the membership of the person a turn acts for is read, for the operator policy's facts. */
-	readonly memberships: Pick<MessagingStore, "getMembership">;
+	readonly memberships: Pick<MessagingStore, "getMembership" | "getBot">;
 	/** A fresh identifier for each call the operator policy records. */
 	readonly newPolicyEventIdentifier: () => string;
 };

@@ -4,13 +4,13 @@ Some changes are too dangerous to reach production on their author's word alone:
 
 ## What the automated check does
 
-The `Independent review` workflow runs on every pull request into `develop` or `main`. If no changed file matches the list, it passes. Otherwise it passes only when a comment from the repository owner, a member or a collaborator has this exact first line, naming the full head commit:
+The `Independent review` workflow runs on every pull request into `develop` or `main`. If no changed file matches the list, it passes. Otherwise it passes only when there is a comment from someone with write access to the repository (checked with the collaborator permission API for the comment's author), or listed in `.github/independent-reviewer-logins.txt`, which is read from the base branch like the path list. Association labels such as member or contributor are not used: the Actions token reports the owner's account as a contributor, and the repository is public, so any past committer would count. The comment must have this exact first line, naming the full head commit:
 
 ```
 Independent review: pass <full 40 character head commit>
 ```
 
-A new push changes the head commit, so an earlier pass no longer counts. The workflow runs from the base branch's copy of itself, its script and its path list, and never checks out the pull request, so a pull request cannot weaken its own gate. Editing the list, the script or any workflow is itself on the list.
+A new push changes the head commit, so an earlier pass no longer counts. To re-run the check by hand after a pass comment: `gh api -X POST repos/AnthusAI/Chatticus/actions/runs/<run id>/rerun-failed-jobs`, taking the run id from the check's details link. The workflow reads the script and the path list from the base branch through the API, never from the pull request, so a pull request cannot loosen the list or the script. The workflow file itself is the pull request's own copy: the `pull_request_target` trigger never started in this repository, so it is not used. A pull request that rewrites `.github/workflows/independent-review.yml` therefore controls its own check, and nothing fails: the reviewer must read the diff of that file. Closing this gap is Kanbus `chatticus-06878a31-f294-43a1-b7d7-da1f4fe31e6a`. A review comment re-runs the check only once the workflow is on `main`, because comment events always run the default branch's copy.
 
 There is no human approval step. The check only stops a review from being forgotten.
 

@@ -155,6 +155,7 @@ export class OperatorPolicyDecider {
 		try {
 			const windowStart = this.dependencies.now().getTime() - POLICY_HISTORY_WINDOW_SECONDS * 1000;
 			for (const recorded of await this.dependencies.store.readSince(this.dependencies.scope, windowStart)) {
+				if (!Object.hasOwn(DOGWOOD_TOOL_INPUT_FIELDS, recorded.actionName)) continue;
 				const timestampSeconds = Math.max(Math.floor(recorded.occurredAtMilliseconds / 1000), this.lastTimestampSeconds);
 				this.lastTimestampSeconds = timestampSeconds;
 				authorizer.isAuthorized(this.eventOf(recorded.actionName, recorded.input, recorded.input, timestampSeconds, null));
